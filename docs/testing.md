@@ -4,16 +4,24 @@
 
 1. Run `make check`. Stage the installer with `make build && make install DESTDIR="$PWD/target/stage"`. No running udev instance is reloaded in staging mode.
 2. Run `./target/release/capswap list` and `sudo ./target/release/capswap status`. Check one row per physical keyboard, distinct IDs for two identical USB devices, and no virtual keyd keyboard.
-3. Launch `./target/release/capswap tray` as a normal user. If needed, use **Verify keyboard state…**. Cancelling authorization must never check a switch. Compare checkmarks with the LIVE column of the privileged status command.
+3. Launch `./target/release/capswap tray` as a normal user. Check for a keyboard icon and no Ayatana warning. Click the icon to open the native switch panel. Close and reopen it. If needed, use **Verify keyboard state…**. Cancelling authorization must never check a switch. Compare switches with the LIVE column of the privileged status command.
 4. Unplug and reconnect the external keyboard or switch the KVM. Only the matching row should disappear or return. No writes are required for these checks.
 
 ## Check authorization without changing mappings
 
 1. Build with `make build`. Quit existing tray instances before changing modes. Test the **installed** executable in an active local session. Check `command -v capswap` against the installation path.
 2. With `sudo make install`, run `capswap list` as your normal user. There should be no prompt. If device access is restricted, the tray should offer **Verify keyboard state…**. Cancel the dialog and check that it is not reopened automatically.
-3. With `sudo make install-user`, launch `capswap tray` and run `capswap status internal` without sudo. Expect no prompts. Compare the live state against `sudo capswap status internal`. An unsupported mapping must remain unverified.
+3. With `sudo make install-user`, launch `capswap tray` and run `capswap status internal` without sudo. Expect no prompts. Compare the live state against `sudo capswap status internal`. An unreadable mapping should show the failing event node and reason. Compare a checkout launch against the installed program. Both should use the same installed helper.
 4. Inspect the action with `pkaction --verbose --action-id io.github.yslib.capswap.manage`. The path must point to the installed executable and the first argument must be `__manage`. A request from an inactive or remote session must not receive passwordless access.
 5. In the reversible trial below, use `capswap switch internal` once and toggle back via the tray. Both changes should be prompt-free with the user grant. Reinstall with `sudo make install` to verify that new changes again require authorization. Use the same prefix throughout.
+
+## If a switch is missing
+
+Quit old tray instances before updating. Run `command -v capswap`, `capswap status` and `sudo /usr/local/bin/capswap status` (adjust the prefix if needed). The last command bypasses polkit for a direct read. These queries do not change mappings.
+
+- If only the direct read works, check the active local login, the installed path in `/etc/capswap/access` and the polkit action. Standard installs require manual verification in the tray.
+- If both report `unknown`, capture stderr along with the table. A device-open error identifies the event node. A failed keymap query also includes the ioctl name and scan code. The whole keyboard stays unavailable if one of its keyboard interfaces cannot be read.
+- If both work but the panel differs, quit the tray, run the installed `capswap tray` from a terminal and inspect its diagnostics. A running reader cannot pick up a replacement binary.
 
 ## Reversible hardware trial
 

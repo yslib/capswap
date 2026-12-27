@@ -3,38 +3,66 @@
 use super::{System, effective_uid, require_root};
 use crate::cli::{self, Command};
 use std::io;
-use std::path::Path;
+use std::os::unix::fs::MetadataExt;
+use std::path::{Component, Path, PathBuf};
 use std::process;
 
 pub(crate) const ENTRY: &str = "__manage";
 const ACCESS: &str = "/etc/capswap/access";
 
-fn matches_install(hint: &str, uid: u32, executable: &Path) -> bool {
+fn helper_path(hint: &str, uid: u32) -> Option<&Path> {
     let mut lines = hint.lines();
-    uid != 0
-        && lines.next().and_then(|s| s.parse().ok()) == Some(uid)
-        && lines.next().map(Path::new) == Some(executable)
-        && lines.next().is_none()
+    if uid == 0 || lines.next()?.parse::<u32>().ok()? != uid {
+        return None;
+    }
+    let path = Path::new(lines.next()?);
+    (lines.next().is_none()
+        && path.is_absolute()
+        && path.ends_with("bin/capswap")
+        && !path.components().any(|c| matches!(c, Component::ParentDir)))
+    .then_some(path)
 }
 
-pub(super) fn automatic_reads() -> bool {
-    let (Ok(hint), Ok(executable)) = (std::fs::read_to_string(ACCESS), std::env::current_exe())
-    else {
-        return false;
-    };
-    matches_install(&hint, effective_uid(), &executable)
+// An installed frontend and a checkout may coexist. Delegate to the
+// administrator-installed executable only, never to a PATH lookup. Reject
+// symlinks and writable ancestors, just like the install-user preflight.
+fn protected_file(path: &Path) -> bool {
+    path.ancestors().all(|part| {
+        part.symlink_metadata().is_ok_and(|meta| {
+            meta.uid() == 0
+                && meta.mode() & 0o022 == 0
+                && if part == path {
+                    meta.is_file()
+                } else {
+                    meta.is_dir()
+                }
+        })
+    })
 }
 
-pub(super) fn pkexec() -> io::Result<process::Command> {
+pub(super) fn installed() -> Option<PathBuf> {
+    if !protected_file(Path::new(ACCESS)) {
+        return None;
+    }
+    let hint = std::fs::read_to_string(ACCESS).ok()?;
+    let program = helper_path(&hint, effective_uid())?;
+    protected_file(program).then(|| program.to_owned())
+}
+
+pub(super) fn pkexec(installed: Option<&Path>) -> io::Result<process::Command> {
     let mut child = process::Command::new("/usr/bin/pkexec");
-    child.arg(std::env::current_exe()?).arg(ENTRY);
+    match installed {
+        Some(path) => child.arg(path),
+        None => child.arg(std::env::current_exe()?),
+    };
+    child.arg(ENTRY);
     Ok(child)
 }
 
-fn needs_helper(command: &Command<'_>, root: bool, automatic: impl FnOnce() -> bool) -> bool {
+fn needs_helper(command: &Command<'_>, root: bool, automatic: bool) -> bool {
     !root
         && match command {
-            Command::List(_) => automatic(),
+            Command::List(_) => automatic,
             Command::Update(..) => true,
             _ => false,
         }
@@ -43,10 +71,14 @@ fn needs_helper(command: &Command<'_>, root: bool, automatic: impl FnOnce() -> b
 /// Inherit the CLI's terminal and output. Never retry a failed write. A
 /// switch must be resolved inside the privileged settings lock exactly once.
 pub(crate) fn delegate(command: &Command<'_>, args: &[String]) -> io::Result<bool> {
-    if !needs_helper(command, effective_uid() == 0, automatic_reads) {
+    let helper = installed();
+    if !needs_helper(command, effective_uid() == 0, helper.is_some()) {
         return Ok(false);
     }
-    let status = pkexec()?.args(args).status().map(|status| status.code());
+    let status = pkexec(helper.as_deref())?
+        .args(args)
+        .status()
+        .map(|status| status.code());
     outcome(command, status)
 }
 
@@ -116,11 +148,23 @@ mod tests {
     fn access_hint_is_specific_to_the_installed_copy_and_account() {
         let installed = Path::new("/usr/local/bin/capswap");
         let hint = "1000\n/usr/local/bin/capswap\n";
-        assert!(matches_install(hint, 1000, installed));
-        assert!(!matches_install(hint, 1001, installed));
-        assert!(!matches_install(hint, 1000, Path::new("/tmp/capswap")));
-        assert!(!matches_install("1000\n", 1000, installed));
-        assert!(!matches_install(&format!("{hint}extra"), 1000, installed));
+        assert_eq!(helper_path(hint, 1000), Some(installed));
+        assert!(helper_path(hint, 1001).is_none());
+        for invalid in [
+            "1000\n",
+            "1000\nbin/capswap",
+            "1000\n/opt/../bin/capswap",
+            "1000\n/bin/sh",
+            "1000\n/usr/bin/capswap\nextra",
+        ] {
+            assert!(helper_path(invalid, 1000).is_none());
+        }
+        let launch = pkexec(helper_path(hint, 1000)).unwrap();
+        assert!(
+            launch
+                .get_args()
+                .eq([installed.as_os_str(), std::ffi::OsStr::new(ENTRY)])
+        );
     }
 
     #[test]
@@ -128,12 +172,12 @@ mod tests {
         let read = Command::List(None);
         let write = Command::Update(Action::Switch, "internal");
         for auto in [false, true] {
-            assert!(needs_helper(&write, false, || auto));
-            assert_eq!(needs_helper(&read, false, || auto), auto);
+            assert!(needs_helper(&write, false, auto));
+            assert_eq!(needs_helper(&read, false, auto), auto);
             for cmd in [&write, &read, &Command::Tray, &Command::Help] {
-                assert!(!needs_helper(cmd, true, || auto));
+                assert!(!needs_helper(cmd, true, auto));
             }
-            assert!(!needs_helper(&Command::Tray, false, || auto));
+            assert!(!needs_helper(&Command::Tray, false, auto));
         }
     }
 
@@ -162,7 +206,7 @@ mod tests {
 
     #[test]
     fn helper_invocation_matches_the_policy() {
-        let command = pkexec().unwrap();
+        let command = pkexec(None).unwrap();
         assert_eq!(command.get_program(), "/usr/bin/pkexec");
         let executable = std::env::current_exe().unwrap();
         assert!(

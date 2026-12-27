@@ -24,7 +24,8 @@ fn describe(devices: &[Physical], enabled: &store::Enabled) -> Vec<Keyboard> {
             id: device.id.clone(),
             name: device.name.clone(),
             configured: enabled.contains(&device.id),
-            mapping: evdev::inspect(&device.nodes).unwrap_or(Mapping::Unknown),
+            mapping: evdev::inspect(&device.nodes)
+                .unwrap_or_else(|e| Mapping::Unknown(e.to_string())),
             ambiguous: devices.iter().filter(|d| d.id == device.id).count() != 1,
         })
         .collect()
@@ -147,6 +148,18 @@ mod tests {
                 scan: Scan::Hid,
             }],
         }
+    }
+
+    #[test]
+    fn a_missing_device_reports_its_node_and_never_uses_the_saved_value() {
+        let id = "usb:a";
+        let enabled = store::Enabled::from([id.into()]);
+        let rows = describe(&[keyboard(id, "event4294967295")], &enabled);
+        assert!(rows[0].configured);
+        let Mapping::Unknown(reason) = &rows[0].mapping else {
+            panic!("missing device appeared live")
+        };
+        assert!(reason.contains("/dev/input/event4294967295"));
     }
 
     #[test]
