@@ -124,6 +124,15 @@ pub(super) struct Watch {
 }
 
 impl Watch {
+    #[cfg(test)]
+    pub(super) fn with_snapshot(rows: &str) -> Self {
+        let line = format!("{}:{rows}", boot_time().unwrap().as_nanos());
+        Self {
+            latest: Arc::new(Mutex::new(report(&line))),
+            after: Duration::ZERO,
+        }
+    }
+
     pub fn start(helper: Option<&std::path::Path>) -> io::Result<Self> {
         let mut child = super::access::pkexec(helper)?
             .arg("watch")

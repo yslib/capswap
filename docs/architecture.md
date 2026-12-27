@@ -18,7 +18,7 @@ Standard installs use the system pkexec policy. The administrator can explicitly
 - `/etc/polkit-1/rules.d/49-capswap.rules` grants the action for that path, root target, named account and a local active session. Any process with the same user and session can request these operations.
 - `/etc/capswap/access` contains the UID and installed path. The CLI and tray use this file to find the installed helper even when launched from a checkout. They reject symlinks, non-root owners and group- or world-writable paths. Only the installed path receives passwordless authorization. The helper trusts neither the hint nor the calling frontend for authorization.
 
-The tray attempts automatic verification once. If the watch fails it returns to local readings with manual verification available. Polkit authorizes a watch at launch. Quit and restart the tray to end that stream when changing modes. Standard installs and uninstall remove all three files without removing saved keyboard preferences.
+The tray attempts automatic verification at startup. If the watch fails it returns to local readings with manual verification available. Opening the panel retries an installed grant once when there is no watcher. Background refreshes never repeat authorization prompts. Polkit authorizes a watch at launch. Quit and restart the tray to end that stream when changing modes. Standard installs and uninstall remove all three files without removing saved keyboard preferences.
 
 ## Identity and state
 

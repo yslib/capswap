@@ -25,6 +25,7 @@ struct Panel {
 }
 
 enum Event {
+    Open,
     Refresh,
     Toggle(usize),
     Verify,
@@ -101,6 +102,10 @@ impl<B: Backend, A: Authorization> Presenter<B, A> {
 
     fn respond(&mut self, panel: &Panel, event: Event) -> io::Result<()> {
         match event {
+            Event::Open => {
+                self.authorization.panel_opened();
+                Ok(())
+            }
             Event::Verify if panel.offer_verification => self.authorization.verify(),
             Event::Toggle(index) => {
                 if let Some(row) = panel.rows.get(index)

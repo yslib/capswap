@@ -27,7 +27,7 @@ On Arch install `gtk3`, `glib2` and `polkit` for the tray. Standard interactive 
 
 ### Choose an authorization mode
 
-Build with `make build` as your regular user. Run **one** install command.
+After each pull, run `make build` as your regular user, then run **one** install command. Install targets copy a prebuilt executable. They reject the default release binary when sources are newer and keep the existing installation intact.
 
 | Command | Tray | CLI |
 | --- | --- | --- |
