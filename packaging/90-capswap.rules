@@ -1,0 +1,2 @@
+# Process each arriving keyboard interface exactly once per event.
+ACTION=="add|change", SUBSYSTEM=="input", KERNEL=="event[0-9]*", ENV{ID_INPUT_KEYBOARD}=="1", RUN{program}+="/usr/local/bin/capswap __apply %k"
