@@ -5,13 +5,13 @@
   <vendor>capswap</vendor>
   <action id="io.github.yslib.capswap.manage">
     <description>Read or swap Caps Lock and Left Ctrl</description>
-    <message>Access to the capswap keyboard mappings is restricted</message>
+    <message>Authentication is required to read or change keyboard mappings</message>
     <defaults>
       <allow_any>no</allow_any>
       <allow_inactive>no</allow_inactive>
-      <allow_active>no</allow_active>
+      <allow_active>auth_admin</allow_active>
     </defaults>
-    <annotate key="org.freedesktop.policykit.exec.path">@PROGRAM@</annotate>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/bin/capswap</annotate>
     <annotate key="org.freedesktop.policykit.exec.argv1">__manage</annotate>
   </action>
 </policyconfig>

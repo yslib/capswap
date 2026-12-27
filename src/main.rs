@@ -28,6 +28,19 @@ fn run() -> io::Result<()> {
     }
     let system = platform::System;
     let command = cli::parse(&args)?;
+    // Passwordless helpers must never be able to grant or revoke access.
+    if let cli::Command::Access(action, user) = command {
+        #[cfg(target_os = "linux")]
+        return platform::access::admin::configure(action, user);
+        #[cfg(not(target_os = "linux"))]
+        {
+            let _ = (action, user);
+            return Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "access management is only available on Linux",
+            ));
+        }
+    }
     if matches!(command, cli::Command::Tray) {
         #[cfg(all(feature = "tray", target_os = "linux"))]
         return tray::run(system, platform::Prompt::default());

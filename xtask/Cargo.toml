@@ -1,0 +1,6 @@
+[package]
+name = "xtask"
+version.workspace = true
+edition = "2024"
+rust-version = "1.89"
+publish = false

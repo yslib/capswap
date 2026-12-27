@@ -12,13 +12,19 @@
 
 Both frontends use `platform::linux::access` to run `/usr/bin/pkexec <helper-path> __manage …`. The helper checks effective UID 0, accepts only live queries, a read-only watch (tray builds) and `on`, `off` or `switch`. It validates selectors and lets the backend resolve IDs against newly enumerated devices. It cannot launch the GUI, run a program, replay a udev event or accept a device path. A root CLI call runs directly. A denied write is never retried.
 
-Standard installs use the system pkexec policy. The administrator can explicitly opt into a local account grant with `install-user` or `install-cli-user`. The installer checks the account and the ownership and permissions of the installation directories on live installs. It generates three files.
+The package owns the system action. Local administrators opt in to passwordless access for one account with `sudo capswap access grant USER`. The entry point handles grant and revoke directly. They require root and are excluded from the restricted helper's allowlist.
 
-- `/usr/share/polkit-1/actions/io.github.yslib.capswap.policy` binds an action to the installed path and exact first argument `__manage`. All defaults deny access.
-- `/etc/polkit-1/rules.d/49-capswap.rules` grants the action for that path, root target, named account and a local active session. Any process with the same user and session can request these operations.
-- `/etc/capswap/access` contains the UID and installed path. The CLI and tray use this file to find the installed helper even when launched from a checkout. They reject symlinks, non-root owners and group- or world-writable paths. Only the installed path receives passwordless authorization. The helper trusts neither the hint nor the calling frontend for authorization.
+- `/usr/share/polkit-1/actions/io.github.yslib.capswap.policy` binds the action to `/usr/bin/capswap` and the exact first argument `__manage`. The default for active local sessions is administrator authentication. Inactive and remote sessions are denied by default.
+- `/etc/polkit-1/rules.d/49-capswap.rules` grants that action for the exact helper path, root target, named account and active local session. Any program running as that user in that session can request these operations.
+- `/etc/capswap/access` contains the UID and installed path. It tells the tray and CLI when to request a live read through the installed helper. The hint itself confers no authority. Both frontends reject symlinks, non-root owners and writable paths outside root's control. A checkout build can also use the installed helper.
 
-The tray attempts automatic verification at startup. If the watch fails it returns to local readings with manual verification available. Opening the panel retries an installed grant once when there is no watcher. Background refreshes never repeat authorization prompts. Polkit authorizes a watch at launch. Quit and restart the tray to end that stream when changing modes. Standard installs and uninstall remove all three files without removing saved keyboard preferences.
+The grant command checks the account, packaged policy, protected executable and directory ownership. It serializes local changes with the settings lock. Each file is written by atomic replacement. If publishing the rule fails, it attempts to restore the previous hint. Revocation removes the matching rule first. Polkit authorizes a watch at launch. Quit the tray to stop a previously authorized reader. If a watch fails the tray returns to local readings. Opening the panel retries an installed grant once. Background updates never repeat authorization prompts.
+
+## Packaging
+
+`cargo xtask` is a separate workspace member. It shares the package version with the application and has no runtime role. The default Cargo build still selects only capswap. The Linux staging step builds the selected feature set with the lockfile and prepares a new `usr/` tree. Absolute paths in the launcher, policy and udev rule always refer to the installed system. No user settings or authorization rules go into the package.
+
+The Arch adapter computes a checksum over the staged tar archive and renders a local PKGBUILD in a private build directory. It invokes makepkg without installation flags and publishes the completed package under `target/dist`. The recipe uses the local payload and is intended for building from this checkout, not direct publication to the AUR. Arch's systemd hook reloads rules in `/usr/lib/udev/rules.d`. New Linux packagers can reuse staging. Other OS formats can add their own adapters at the format dispatcher without changing the keyboard backend.
 
 ## Identity and state
 
