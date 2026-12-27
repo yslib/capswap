@@ -7,12 +7,13 @@ capswap — swap Caps Lock and Left Ctrl per keyboard
   capswap [tray]              Show checkboxes in the system tray
   capswap list                List IDs, configured state and live keymaps
   capswap status [ID]         Show one keyboard (or all when ID is omitted)
-  capswap on|off|switch [ID]  Set or toggle a keyboard (requires root on Linux)
+  capswap on|off|switch [ID]  Set or toggle a keyboard (polkit or sudo on Linux)
 
 Use 'internal' for the built-in AT keyboard. Omitting ID for a change
 is only allowed with one connected keyboard. Unknown live state usually
 means that the device cannot be read. Run 'sudo capswap status' to verify.
-Install the udev rule for boot and hotplug persistence.";
+Use 'sudo make install-user' for passwordless access from a local active
+session. Both install modes include boot and hotplug persistence.";
 
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Command<'a> {

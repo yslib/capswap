@@ -21,26 +21,39 @@ The first two queries are read-only. Opening the tray does not apply a mapping. 
 
 ## Install on Linux
 
-The CLI requires a supported evdev driver. Boot and hotplug persistence use udev. The optional tray loads GTK 3 and Ayatana AppIndicator (or the older GTK 3 AppIndicator) at runtime. It requires a tray host such as Waybar with its tray module or KDE Plasma. GNOME may need the AppIndicator extension. The tray uses `pkexec` and your desktop's polkit agent for authorization. No dependency on keyd, a virtual keyboard or a custom system service.
+The CLI requires a supported evdev driver. Boot and hotplug persistence use udev. The optional tray loads GTK 3 and Ayatana AppIndicator (or the older GTK 3 AppIndicator) at runtime. It needs a tray host such as Waybar with its tray module or KDE Plasma. GNOME may need the AppIndicator extension.
 
-On Arch the GUI packages are `gtk3`, `libayatana-appindicator` and `polkit`, plus a polkit agent for the desktop. CLI commands work without these GUI packages.
+On Arch install `gtk3`, `libayatana-appindicator` and `polkit` for the tray. Standard interactive authorization needs a desktop polkit agent. Passwordless access needs polkit and `pkexec` even for the CLI-only build. Neither mode depends on keyd, a virtual keyboard or a capswap service.
 
-```sh
-make build
-sudo make install
-capswap
-```
+### Choose an authorization mode
 
-For CLI only, use `make cli` followed by `sudo make install-cli`. The installer places the binary under `/usr/local/bin`, a rule in `/etc/udev/rules.d` and, for a tray build, an application launcher. It reloads rules without re-triggering existing devices. Use `PREFIX=/usr` for a distro package or `DESTDIR` to stage files. No startup item is needed for the mapping.
+Build with `make build` as your regular user. Run **one** install command.
+
+| Command | Tray | CLI |
+| --- | --- | --- |
+| `sudo make install` | Verify protected state on request. Authenticate each change. | Local reads. Authenticate changes via pkexec or use sudo directly. |
+| `sudo make install-user` | Automatically verify live state and change mappings without prompts. | Read and change mappings without sudo or prompts. |
+
+The second mode grants **one account** access in its active local sessions. It uses the login that invoked sudo. An administrator can choose an account with `sudo make install-user CAPSWAP_USER=alice`. Another user install replaces the previous grant. Any program running as the authorized user in that session can request the same operations. Changes affect the whole machine, including subsequent logins.
+
+Use the installed executable (default `/usr/local/bin/capswap`). The grant does not cover a build in the checkout. Remote and inactive sessions are outside the grant. For administrative access use `sudo capswap status` or `sudo capswap switch ID`. To revoke passwordless access run `sudo make install` again. Restart the tray after changing modes or updating the executable.
+
+For CLI only, use `make cli` followed by `sudo make install-cli` or `sudo make install-cli-user`. A standard CLI-only installation can use sudo without polkit. The installer places the binary under `/usr/local/bin`, a rule in `/etc/udev/rules.d` and, for a tray build, an application launcher. It reloads rules without re-triggering existing devices. Use `PREFIX=/usr` for a distro package or `DESTDIR` to stage files. No startup item is needed for the mapping.
 
 ## Use
 
 ```sh
+capswap tray
+```
+
+Run these CLI commands in another terminal. Each of the last three commands changes the mapping.
+
+```sh
 capswap list
-sudo capswap status internal
-sudo capswap on internal
-sudo capswap switch internal
-sudo capswap off internal
+capswap status internal
+capswap on internal
+capswap switch internal
+capswap off internal
 ```
 
 Use an exact ID from `list`, or `internal` for the built-in AT keyboard. Without an ID, a change requires exactly one connected keyboard. `on` and `off` set a specific state. `switch` inverts the **live** state. Use explicit settings in scripts.
@@ -53,7 +66,7 @@ Use an exact ID from `list`, or `internal` for the built-in AT keyboard. Without
 | custom | At least one key has an unrelated mapping. capswap refuses to overwrite it |
 | unknown | The map could not be read. Check permission or driver support |
 
-Only a verified normal or swapped state gets a checkbox. A different saved setting is shown separately. During authorization, failed reads or a stale status stream, the tray withholds unverified checkmarks. The menu refreshes about once a second. A helper authorized for live queries accepts no commands and stops when the tray closes. Changes use separate, short-lived authorization requests.
+Only a verified normal or swapped state gets a checkbox. A different saved setting is shown separately. During authorization, failed reads or a stale status stream, the tray withholds unverified checkmarks. The menu refreshes about once a second. A helper authorized for live queries accepts no commands and stops when the tray closes. Each change uses a separate, short-lived helper. Polkit checks every request, including passwordless ones.
 
 ## What persists
 
@@ -66,10 +79,10 @@ The root-owned file `/etc/capswap/enabled` holds the IDs with swapping enabled. 
 
 ## Uninstall
 
-Run `sudo capswap off ID` for each attached keyboard you want to restore, then `sudo make uninstall`. Uninstalling removes the rule, binary and launcher. It preserves saved preferences. Current kernel mappings last until explicitly restored or until the device is reinitialized.
+Run `sudo capswap off ID` for each attached keyboard you want to restore, then `sudo make uninstall`. Quit the tray first. Uninstalling removes the udev rule, polkit files, access hint, binary and launcher. It preserves saved preferences. Current kernel mappings last until explicitly restored or until the device is reinitialized.
 
 ## Development
 
-`make check` runs rustfmt, Clippy, tests with and without the tray, and udev rule verification. The tests require no root access or live keyboard. See [architecture](docs/architecture.md) and [hardware checks](docs/testing.md).
+`make check` runs rustfmt, Clippy, tests with and without the tray, udev rule verification and staged install tests. Node.js and xmllint enable additional policy checks when available. The tests require no root access or live keyboard. See [architecture](docs/architecture.md) and [hardware checks](docs/testing.md).
 
 MIT licensed.
