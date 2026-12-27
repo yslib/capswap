@@ -236,7 +236,7 @@ impl View for Tray {
                 }
                 if self.notifier.take_activation() {
                     self.present = true;
-                    return Event::Refresh;
+                    return Event::Open;
                 }
                 if VERIFY.swap(false, Relaxed) {
                     return Event::Verify;

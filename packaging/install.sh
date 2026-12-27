@@ -68,6 +68,17 @@ case "$1" in
 esac
 if [ "$1" != uninstall ]; then
     [ -f "$BINARY" ] && [ -x "$BINARY" ] || fail "build $BINARY first"
+    # A pull can leave an older release binary in place. Stop before
+    # withdrawing an existing grant. Never invoke cargo from a sudo install.
+    if [ "$BINARY" = target/release/capswap ]; then
+        case "$1" in
+            install-cli*) build=cli; skip=src/tray ;;
+            *) build=build; skip='' ;;
+        esac
+        newer=$(find src Cargo.toml Cargo.lock -path "$skip" -prune -o \
+            -type f -newer "$BINARY" -print -quit)
+        [ -z "$newer" ] || fail "$BINARY predates $newer. Run 'make $build' as your user, then install again."
+    fi
 fi
 
 # Remove the auto-read hint first and withdraw the previous grant before

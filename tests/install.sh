@@ -76,6 +76,21 @@ done
 staged_make install-user
 check_grant /usr/local
 grep -Fq 'Exec=/usr/local/bin/capswap tray' "$desktop"
+# Updating a checkout without rebuilding must leave an existing grant intact.
+(
+    project=$stage/checkout
+    mkdir -p "$project/src" "$project/target/release"
+    cp -R Makefile Cargo.toml Cargo.lock packaging "$project"
+    cd "$project"
+    cp /bin/true target/release/capswap
+    touch -t 200001010000 target/release/capswap
+    if make -s install DESTDIR="$stage" >install.log 2>&1; then
+        echo "Accepted an outdated release binary" >&2
+        exit 1
+    fi
+    grep -Fq "make build" install.log
+)
+check_grant /usr/local
 staged_make install
 check_revoked
 test -f "$desktop"

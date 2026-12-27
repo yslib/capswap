@@ -50,6 +50,9 @@ pub(crate) enum Verification {
 #[cfg(all(feature = "tray", target_os = "linux"))]
 /// Privilege prompts must not block the GUI thread.
 pub(crate) trait Authorization {
+    /// A deliberate panel open can retry automatic access after a session
+    /// becomes active. Timer refreshes must never trigger a retry loop.
+    fn panel_opened(&mut self) {}
     fn start(&mut self, id: &str, enabled: bool) -> io::Result<()>;
     fn verify(&mut self) -> io::Result<()>;
     fn verification(&mut self) -> io::Result<Verification>;

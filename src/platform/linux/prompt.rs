@@ -12,7 +12,24 @@ pub(crate) struct Prompt {
     attempted_auto_read: bool,
 }
 
+#[cfg(test)]
+impl Prompt {
+    pub(crate) fn with_live_snapshot(rows: &str) -> Self {
+        Self {
+            pending: None,
+            watch: Some(Watch::with_snapshot(rows)),
+            attempted_auto_read: true,
+        }
+    }
+}
+
 impl Authorization for Prompt {
+    fn panel_opened(&mut self) {
+        if self.watch.is_none() {
+            self.attempted_auto_read = false;
+        }
+    }
+
     fn start(&mut self, id: &str, enabled: bool) -> io::Result<()> {
         if self.pending.is_some() {
             return Err(io::Error::other("another change is pending"));
@@ -81,5 +98,28 @@ impl Authorization for Prompt {
             return Err(io::Error::other(error.to_owned()));
         }
         Ok(false)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reopening_rearms_a_failed_auto_read_without_replacing_a_live_watcher() {
+        let mut prompt = Prompt {
+            attempted_auto_read: true,
+            ..Prompt::default()
+        };
+        prompt.panel_opened();
+        assert!(!prompt.attempted_auto_read);
+
+        let mut running = Prompt::with_live_snapshot("i8042:serio0 off false false AT keyboard");
+        running.panel_opened();
+        assert!(running.attempted_auto_read);
+        assert!(matches!(
+            running.verification().unwrap(),
+            Verification::Live(_)
+        ));
     }
 }

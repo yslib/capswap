@@ -152,3 +152,30 @@ fn unreadable_interface_cannot_toggle_and_recovers_on_live_read() {
     assert_eq!(recovered.rows[0].checked, Some(false));
     assert_eq!(recovered.rows[0].detail, "differs from saved");
 }
+
+#[test]
+fn live_thinkpad_and_hhkb_snapshot_overrides_local_permission_errors() {
+    // Use an anonymized USB route. Exercise both the original installed
+    // helper and the newer wire format that can carry driver diagnostics.
+    for suffix in ["", "|"] {
+        let rows = format!(
+            "i8042:serio0 off false false AT Translated Set 2 keyboard{suffix}\t\
+             usb:04fe:0021:port:0000000000000000:3:2 off false false PFU Limited HHKB-Hybrid{suffix}"
+        );
+        let mut presenter = Presenter {
+            system: Local,
+            authorization: crate::platform::Prompt::with_live_snapshot(&rows),
+        };
+        presenter.respond(&Panel::default(), Event::Open).unwrap();
+        let panel = presenter.refresh().unwrap();
+        assert!(!panel.offer_verification);
+        assert_eq!(panel.rows.len(), 2);
+        assert_ne!(panel.rows[0].id, panel.rows[1].id);
+        assert_eq!(panel.rows[0].label, "AT Translated Set 2 keyboard");
+        assert_eq!(panel.rows[1].label, "PFU Limited HHKB-Hybrid");
+        for row in panel.rows {
+            assert_eq!(row.checked, Some(false));
+            assert!(row.detail.is_empty());
+        }
+    }
+}
