@@ -4,7 +4,7 @@
 use super::System;
 use crate::model::{Backend, Keyboard, Mapping};
 use std::io::{self, BufRead, BufReader, Write};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
@@ -24,7 +24,6 @@ fn boot_time() -> io::Result<Duration> {
 }
 
 pub(crate) fn watch() -> io::Result<()> {
-    super::require_root()?;
     loop {
         let start = boot_time()?.as_nanos();
         let keyboards = System.keyboards()?;
@@ -115,9 +114,8 @@ pub(super) struct Watch {
 
 impl Watch {
     pub fn start() -> io::Result<Self> {
-        let mut child = Command::new("/usr/bin/pkexec")
-            .arg(std::env::current_exe()?)
-            .arg("__watch")
+        let mut child = super::access::pkexec()?
+            .arg("watch")
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .spawn()?;

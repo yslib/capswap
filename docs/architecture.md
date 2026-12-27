@@ -3,10 +3,22 @@
 ## Extension points
 
 - `model` defines the keyboard snapshot, mapping states, actions and backend contract.
-- `cli` handles argument validation and tab-separated output. The executable selects a platform and routes private udev and read-only status invocations before starting any UI.
+- `cli` handles argument validation and tab-separated output. The executable selects a platform and routes private udev and polkit invocations before starting any UI.
 - `tray::Presenter` derives a menu from observed snapshots. `tray::View` owns rendering and event dispatch. The GTK/AppIndicator adapter is the only code that loads GUI symbols. A unified renderer can implement the same interface without depending on Linux key handling.
 - `Authorization` separates permission requests from the presenter. The Linux implementation launches a fresh process for a change. A separate optional read-only child publishes live device snapshots to the tray through a pipe. It has no command channel.
 - `platform::linux` implements `Backend`. Future Windows and macOS backends can expose a single machine-wide keyboard. Unsupported platforms currently return an explicit error.
+
+## Linux authorization
+
+Both frontends use `platform::linux::access` to run `/usr/bin/pkexec <current-executable> __manage …`. The helper checks effective UID 0, accepts only live queries, a read-only watch (tray builds) and `on`, `off` or `switch`. It validates selectors and lets the backend resolve IDs against newly enumerated devices. It cannot launch the GUI, run a program, replay a udev event or accept a device path. A root CLI call runs directly. A denied write is never retried.
+
+Standard installs use the system pkexec policy. The administrator can explicitly opt into a local account grant with `install-user` or `install-cli-user`. The installer checks the account and the ownership and permissions of the installation directories on live installs. It generates three files.
+
+- `/usr/share/polkit-1/actions/io.github.yslib.capswap.policy` binds an action to the installed path and exact first argument `__manage`. All defaults deny access.
+- `/etc/polkit-1/rules.d/49-capswap.rules` grants the action for that path, root target, named account and a local active session. Any process with the same user and session can request these operations.
+- `/etc/capswap/access` contains the UID and installed path. This readable hint enables automatic live reads only for the intended installation. The helper trusts neither the hint nor the calling frontend for authorization.
+
+The tray attempts automatic verification once. If the watch fails it returns to local readings with manual verification available. Polkit authorizes a watch at launch. Quit and restart the tray to end that stream when changing modes. Standard installs and uninstall remove all three files without removing saved keyboard preferences.
 
 ## Identity and state
 

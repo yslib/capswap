@@ -20,11 +20,11 @@ fn run() -> io::Result<()> {
     {
         return platform::replay(event);
     }
-    #[cfg(all(feature = "tray", target_os = "linux"))]
-    if let [cmd] = args.as_slice()
-        && cmd == "__watch"
+    #[cfg(target_os = "linux")]
+    if let [cmd, rest @ ..] = args.as_slice()
+        && cmd == platform::access::ENTRY
     {
-        return platform::watch();
+        return platform::access::run(rest);
     }
     let system = platform::System;
     let command = cli::parse(&args)?;
@@ -36,6 +36,10 @@ fn run() -> io::Result<()> {
             io::ErrorKind::Unsupported,
             "tray unavailable in this build, use 'capswap --help'",
         ));
+    }
+    #[cfg(target_os = "linux")]
+    if platform::access::delegate(&command, &args)? {
+        return Ok(());
     }
     cli::execute(&system, command, &mut io::stdout().lock())
 }

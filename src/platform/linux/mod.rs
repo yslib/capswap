@@ -5,8 +5,7 @@ mod prompt;
 mod watch;
 #[cfg(feature = "tray")]
 pub(crate) use prompt::Prompt;
-#[cfg(feature = "tray")]
-pub(crate) use watch::watch;
+pub(crate) mod access;
 mod discovery;
 mod evdev;
 mod store;
@@ -31,9 +30,13 @@ fn describe(devices: &[Physical], enabled: &store::Enabled) -> Vec<Keyboard> {
         .collect()
 }
 
-fn require_root() -> io::Result<()> {
+fn effective_uid() -> u32 {
     // SAFETY: geteuid takes no arguments and cannot fail.
-    if unsafe { libc::geteuid() } != 0 {
+    unsafe { libc::geteuid() }
+}
+
+fn require_root() -> io::Result<()> {
+    if effective_uid() != 0 {
         return Err(io::Error::new(
             io::ErrorKind::PermissionDenied,
             "use sudo to change keyboard mappings",

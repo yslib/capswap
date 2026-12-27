@@ -1,14 +1,15 @@
-//! Re-exec the public CLI with a specific target and desired state. Only
+//! Re-exec the restricted helper with a specific target and desired state. Only
 //! this short-lived invocation is elevated. The privileged side re-resolves ID.
-use super::watch::Watch;
+use super::{access, watch::Watch};
 use crate::model::{Authorization, Verification};
 use std::io;
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Stdio};
 
 #[derive(Default)]
 pub(crate) struct Prompt {
     pending: Option<Child>,
     watch: Option<Watch>,
+    attempted_auto_read: bool,
 }
 
 impl Authorization for Prompt {
@@ -16,9 +17,7 @@ impl Authorization for Prompt {
         if self.pending.is_some() {
             return Err(io::Error::other("another change is pending"));
         }
-        let program = std::env::current_exe()?;
-        let child = Command::new("/usr/bin/pkexec")
-            .arg(program)
+        let child = access::pkexec()?
             .args([if enabled { "on" } else { "off" }, id])
             .stdin(Stdio::null())
             .stdout(Stdio::null())
@@ -37,6 +36,13 @@ impl Authorization for Prompt {
     }
 
     fn verification(&mut self) -> io::Result<Verification> {
+        // A denied or disconnected watcher must not start a prompt loop.
+        if !self.attempted_auto_read {
+            self.attempted_auto_read = true;
+            if access::automatic_reads() {
+                self.verify()?;
+            }
+        }
         let Some(watch) = &mut self.watch else {
             return Ok(Verification::Local);
         };
