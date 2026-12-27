@@ -15,7 +15,7 @@ fn device(id: &str, mapping: Mapping) -> Keyboard {
 #[test]
 fn only_known_live_states_render_switches() {
     let mut devices = [
-        device("a", Mapping::Unknown),
+        device("a", Mapping::Unknown("Permission denied".into())),
         device("b", Mapping::Normal),
         device("c", Mapping::Swapped),
         device("d", Mapping::Mixed),
@@ -27,14 +27,18 @@ fn only_known_live_states_render_switches() {
     let items = rows(&devices);
     let ticks: Vec<_> = items.iter().map(|r| r.checked).collect();
     assert_eq!(ticks, [None, Some(false), Some(true), None, None, None]);
-    assert_ne!(items[1].label, items[2].label);
-    assert!(items[1].label.contains("differs from saved"));
+    assert!(items[0].detail.contains("Permission denied"));
+    assert_ne!(items[1].detail, items[2].detail);
+    assert!(items[1].detail.contains("differs from saved"));
 }
 
 struct Local;
 impl Backend for Local {
     fn keyboards(&self) -> io::Result<Vec<Keyboard>> {
-        Ok(vec![device("a", Mapping::Unknown)])
+        Ok(vec![device(
+            "a",
+            Mapping::Unknown("Permission denied".into()),
+        )])
     }
     fn update(&self, _: &str, _: Action) -> io::Result<bool> {
         panic!("a view cannot write to the kernel")
@@ -71,33 +75,33 @@ impl Authorization for Helper {
 
 struct ScriptedView(usize);
 impl View for ScriptedView {
-    fn render(&mut self, _: &Menu) {}
-    fn wait(&mut self, menu: &Menu) -> Event {
+    fn render(&mut self, _: &Panel) {}
+    fn wait(&mut self, panel: &Panel) -> Event {
         self.0 += 1;
         match self.0 {
             1 => {
-                assert_eq!(menu.rows[0].checked, None);
-                assert!(menu.offer_verification);
+                assert_eq!(panel.rows[0].checked, None);
+                assert!(panel.offer_verification);
                 Event::Verify
             }
             2 => {
-                assert!(menu.rows.is_empty());
+                assert!(panel.rows.is_empty());
                 Event::Refresh
             }
             3 => {
-                assert_eq!(menu.rows.len(), 2);
-                assert_eq!(menu.rows[1].checked, Some(false));
+                assert_eq!(panel.rows.len(), 2);
+                assert_eq!(panel.rows[1].checked, Some(false));
                 Event::Toggle(1)
             }
             4 => {
-                assert_eq!(menu.notice, "cancelled");
-                assert_eq!(menu.rows[1].checked, Some(false));
+                assert_eq!(panel.notice, "cancelled");
+                assert_eq!(panel.rows[1].checked, Some(false));
                 Event::Refresh
             }
             5 => {
-                assert_eq!(menu.rows.len(), 1);
-                assert_eq!(menu.rows[0].id, "b");
-                assert_eq!(menu.rows[0].checked, Some(true));
+                assert_eq!(panel.rows.len(), 1);
+                assert_eq!(panel.rows[0].id, "b");
+                assert_eq!(panel.rows[0].checked, Some(true));
                 Event::Quit
             }
             _ => unreachable!(),
@@ -122,4 +126,29 @@ fn verify_then_cancel_write_then_hotplug_and_external_change() {
     };
     presenter.show(&mut ScriptedView(0));
     assert_eq!(presenter.authorization.changes, [("b".to_owned(), true)]);
+}
+
+#[test]
+fn unreadable_interface_cannot_toggle_and_recovers_on_live_read() {
+    let reason = "/dev/input/event7 · EVIOCGKEYCODE 0x70039 · Invalid argument";
+    let mut presenter = Presenter {
+        system: Local,
+        authorization: Helper {
+            requested: true,
+            snapshots: VecDeque::from([
+                Verification::Live(vec![device("a", Mapping::Unknown(reason.into()))]),
+                Verification::Live(vec![device("a", Mapping::Normal)]),
+            ]),
+            ..Helper::default()
+        },
+    };
+    let failed = presenter.refresh().unwrap();
+    assert_eq!(failed.rows[0].detail, reason);
+    assert_eq!(failed.rows[0].checked, None);
+    assert!(!failed.offer_verification);
+    presenter.respond(&failed, Event::Toggle(0)).unwrap();
+    assert!(presenter.authorization.changes.is_empty());
+    let recovered = presenter.refresh().unwrap();
+    assert_eq!(recovered.rows[0].checked, Some(false));
+    assert_eq!(recovered.rows[0].detail, "differs from saved");
 }

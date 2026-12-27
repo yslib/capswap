@@ -1,25 +1,25 @@
 //! UI-independent keyboard state and operations. Only the backend knows device paths.
 use std::io;
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) enum Mapping {
     Normal,
     Swapped,
     /// At least one key already has a different assignment.
     Custom,
     /// No permission, unavailable device, or unsupported keymap.
-    Unknown,
+    Unknown(String),
     /// One keyboard exposes multiple interfaces with different mappings.
     Mixed,
 }
 
 impl Mapping {
-    pub fn label(self) -> &'static str {
+    pub fn label(&self) -> &'static str {
         match self {
             Self::Normal => "off",
             Self::Swapped => "on",
             Self::Custom => "custom",
-            Self::Unknown => "unknown",
+            Self::Unknown(_) => "unknown",
             Self::Mixed => "mixed",
         }
     }

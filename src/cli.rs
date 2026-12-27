@@ -1,10 +1,10 @@
-use crate::model::{self, Action, Backend, Keyboard};
+use crate::model::{self, Action, Backend, Keyboard, Mapping};
 use std::io::{self, Write};
 
 const HELP: &str = "\
 capswap — swap Caps Lock and Left Ctrl per keyboard
 
-  capswap [tray]              Show checkboxes in the system tray
+  capswap [tray]              Open the tray with per-keyboard switches
   capswap list                List IDs, configured state and live keymaps
   capswap status [ID]         Show one keyboard (or all when ID is omitted)
   capswap on|off|switch [ID]  Set or toggle a keyboard (polkit or sudo on Linux)
@@ -55,6 +55,9 @@ fn state(on: bool) -> &'static str {
 }
 
 fn print_row(out: &mut impl Write, keyboard: &Keyboard) -> io::Result<()> {
+    if let Mapping::Unknown(reason) = &keyboard.mapping {
+        eprintln!("capswap: {} · {reason}", keyboard.id);
+    }
     writeln!(
         out,
         "{}\t{}\t{}\t{}{}",

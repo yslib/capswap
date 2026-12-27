@@ -75,7 +75,16 @@ impl Device {
         // SAFETY: EVIOCGKEYCODE and EVIOCSKEYCODE both take unsigned int[2].
         // The descriptor and mutable buffer live through this synchronous call.
         if unsafe { libc::ioctl(self.file.as_raw_fd(), request, arg.as_mut_ptr()) } < 0 {
-            return Err(Error::last_os_error());
+            let err = Error::last_os_error();
+            let op = if new.is_some() {
+                "EVIOCSKEYCODE"
+            } else {
+                "EVIOCGKEYCODE"
+            };
+            return Err(Error::new(
+                err.kind(),
+                format!("{op} {:#x} · {err}", self.scans[key]),
+            ));
         }
         Ok(arg[1])
     }
@@ -109,16 +118,18 @@ impl Keymap for Device {
 }
 
 pub(crate) fn inspect(nodes: &[Node]) -> Result<Mapping> {
-    let mut combined = Mapping::Unknown;
+    let mut combined = None;
     for node in nodes {
-        let current = mapping(Device::open(node, false)?.read()?);
-        combined = if combined == Mapping::Unknown || combined == current {
-            current
-        } else {
-            Mapping::Mixed
-        };
+        let keys = Device::open(node, false)
+            .and_then(|device| device.read())
+            .map_err(|e| Error::new(e.kind(), format!("/dev/input/{} · {e}", node.event)))?;
+        let current = mapping(keys);
+        combined = Some(match combined {
+            Some(previous) if previous != current => Mapping::Mixed,
+            _ => current,
+        });
     }
-    Ok(combined)
+    combined.ok_or_else(|| Error::new(ErrorKind::NotFound, "no keyboard nodes"))
 }
 
 pub(crate) fn change(

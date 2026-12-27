@@ -17,13 +17,13 @@ sudo ./target/release/capswap status
 
 The first two queries are read-only. Opening the tray does not apply a mapping. On desktops where the keyboard devices are protected, choose **Verify keyboard state…** to authorize a read-only helper. Run the tray as your normal user.
 
-**Already using keyd?** The LIVE column and tray checkmarks show the physical keyboard's kernel keymap. keyd, compositor XKB options and application shortcuts can transform those keys again. For example, keyd can swap the two keys while the physical keymap reads `off`. A second swap may cancel the first. capswap warns about a detected keyd virtual keyboard and never edits or stops keyd. See the [test plan](docs/testing.md) for an isolated trial.
+**Already using keyd?** The LIVE column and tray switches show the physical keyboard's kernel keymap. keyd, compositor XKB options and application shortcuts can transform those keys again. For example, keyd can swap the two keys while the physical keymap reads `off`. A second swap may cancel the first. capswap warns about a detected keyd virtual keyboard and never edits or stops keyd. See the [test plan](docs/testing.md) for an isolated trial.
 
 ## Install on Linux
 
-The CLI requires a supported evdev driver. Boot and hotplug persistence use udev. The optional tray loads GTK 3 and Ayatana AppIndicator (or the older GTK 3 AppIndicator) at runtime. It needs a tray host such as Waybar with its tray module or KDE Plasma. GNOME may need the AppIndicator extension.
+The CLI requires a supported evdev driver. Boot and hotplug persistence use udev. The tray publishes a StatusNotifierItem via GLib/GIO and opens a native GTK 3 panel. It does not load either AppIndicator library. It needs a tray host such as Waybar with its tray module or KDE Plasma. GNOME may need the AppIndicator extension.
 
-On Arch install `gtk3`, `libayatana-appindicator` and `polkit` for the tray. Standard interactive authorization needs a desktop polkit agent. Passwordless access needs polkit and `pkexec` even for the CLI-only build. Neither mode depends on keyd, a virtual keyboard or a capswap service.
+On Arch install `gtk3`, `glib2` and `polkit` for the tray. Standard interactive authorization needs a desktop polkit agent. Passwordless access needs polkit and `pkexec` even for the CLI-only build. Neither mode depends on keyd, a virtual keyboard or a capswap service.
 
 ### Choose an authorization mode
 
@@ -36,7 +36,7 @@ Build with `make build` as your regular user. Run **one** install command.
 
 The second mode grants **one account** access in its active local sessions. It uses the login that invoked sudo. An administrator can choose an account with `sudo make install-user CAPSWAP_USER=alice`. Another user install replaces the previous grant. Any program running as the authorized user in that session can request the same operations. Changes affect the whole machine, including subsequent logins.
 
-Use the installed executable (default `/usr/local/bin/capswap`). The grant does not cover a build in the checkout. Remote and inactive sessions are outside the grant. For administrative access use `sudo capswap status` or `sudo capswap switch ID`. To revoke passwordless access run `sudo make install` again. Restart the tray after changing modes or updating the executable.
+Use the installed executable (default `/usr/local/bin/capswap`). A checkout build can also delegate to that same installed helper. Only the installed helper receives the grant. Reinstall after a backend change to update the helper. Remote and inactive sessions are outside the grant. For administrative access use `sudo capswap status` or `sudo capswap switch ID`. To revoke passwordless access run `sudo make install` again. Restart the tray after changing modes or updating the executable.
 
 For CLI only, use `make cli` followed by `sudo make install-cli` or `sudo make install-cli-user`. A standard CLI-only installation can use sudo without polkit. The installer places the binary under `/usr/local/bin`, a rule in `/etc/udev/rules.d` and, for a tray build, an application launcher. It reloads rules without re-triggering existing devices. Use `PREFIX=/usr` for a distro package or `DESTDIR` to stage files. No startup item is needed for the mapping.
 
@@ -45,6 +45,8 @@ For CLI only, use `make cli` followed by `sudo make install-cli` or `sudo make i
 ```sh
 capswap tray
 ```
+
+Click the keyboard icon to open the switch panel. Closing the panel keeps the tray running. **Quit** stops the tray and its status reader.
 
 Run these CLI commands in another terminal. Each of the last three commands changes the mapping.
 
@@ -64,9 +66,9 @@ Use an exact ID from `list`, or `internal` for the built-in AT keyboard. Without
 | LIVE on / off | Both keycodes were read back as swapped / normal |
 | mixed | Interfaces disagree. Inspect them before using an explicit `on` or `off` |
 | custom | At least one key has an unrelated mapping. capswap refuses to overwrite it |
-| unknown | The map could not be read. Check permission or driver support |
+| unknown | Read failed. Check the node and error shown in the panel or on stderr |
 
-Only a verified normal or swapped state gets a checkbox. A different saved setting is shown separately. During authorization, failed reads or a stale status stream, the tray withholds unverified checkmarks. The menu refreshes about once a second. A helper authorized for live queries accepts no commands and stops when the tray closes. Each change uses a separate, short-lived helper. Polkit checks every request, including passwordless ones.
+Only a verified normal or swapped state gets a switch. If a keyboard cannot be read, its row shows the reason. The panel refreshes about once a second and never substitutes the saved preference for a live reading. A helper authorized for live queries accepts no commands and stops when the tray closes. Each change uses a separate, short-lived helper. Polkit checks every request, including passwordless ones.
 
 ## What persists
 

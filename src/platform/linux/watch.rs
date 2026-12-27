@@ -38,14 +38,19 @@ fn encode(devices: &[Keyboard]) -> String {
     devices
         .iter()
         .map(|k| {
-            let name = k.name.replace(['\t', '\n', '\r'], " ");
+            let clean = |s: &str| s.replace(['\t', '\n', '\r', '|'], " ");
+            let reason = match &k.mapping {
+                Mapping::Unknown(error) => clean(error),
+                _ => String::new(),
+            };
             format!(
-                "{} {} {} {} {}",
+                "{} {} {} {} {}|{}",
                 k.id,
                 k.mapping.label(),
                 k.configured,
                 k.ambiguous,
-                name
+                clean(&k.name),
+                reason
             )
         })
         .collect::<Vec<_>>()
@@ -61,6 +66,8 @@ fn decode(line: &str) -> io::Result<Vec<Keyboard>> {
     }
     line.split('\t')
         .map(|item| {
+            // Older installed helpers sent names without a diagnostic suffix.
+            let (item, reason) = item.split_once('|').unwrap_or((item, ""));
             let mut fields = item.splitn(5, ' ');
             let id = fields.next().ok_or_else(invalid)?.to_owned();
             let mapping = match fields.next() {
@@ -68,7 +75,11 @@ fn decode(line: &str) -> io::Result<Vec<Keyboard>> {
                 Some("off") => Mapping::Normal,
                 Some("custom") => Mapping::Custom,
                 Some("mixed") => Mapping::Mixed,
-                Some("unknown") => Mapping::Unknown,
+                Some("unknown") => Mapping::Unknown(if reason.is_empty() {
+                    "Cannot read keyboard mapping".into()
+                } else {
+                    reason.to_owned()
+                }),
                 _ => return Err(invalid()),
             };
             let configured = fields
@@ -113,8 +124,8 @@ pub(super) struct Watch {
 }
 
 impl Watch {
-    pub fn start() -> io::Result<Self> {
-        let mut child = super::access::pkexec()?
+    pub fn start(helper: Option<&std::path::Path>) -> io::Result<Self> {
+        let mut child = super::access::pkexec(helper)?
             .arg("watch")
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
@@ -129,11 +140,16 @@ impl Watch {
                 };
                 *slot.lock().unwrap() = line.and_then(|line| report(&line));
             }
-            let _ = child.wait();
+            let status = child.wait().ok().and_then(|s| s.code());
             if let Some(slot) = receiver.upgrade() {
-                *slot.lock().unwrap() = Err(io::Error::other(
-                    "Live verification stopped or authorization cancelled",
-                ));
+                let reason = match status {
+                    Some(126) => "Authorization cancelled",
+                    Some(127) => {
+                        "Keyboard access denied by polkit. Check your login session and installation."
+                    }
+                    _ => "Live verification stopped. Try verifying again.",
+                };
+                *slot.lock().unwrap() = Err(io::Error::other(reason));
             }
         });
         Ok(Self {
@@ -177,6 +193,15 @@ mod tests {
         let output = encode(&[row.clone(), row.clone()]);
         row.name = "Foo Bar Keyboard".into();
         assert_eq!(decode(&output).unwrap(), [row.clone(), row]);
+        let row = Keyboard {
+            id: "usb:2".into(),
+            name: "HHKB".into(),
+            configured: false,
+            mapping: Mapping::Unknown("event7 · Permission denied".into()),
+            ambiguous: false,
+        };
+        let snapshot = encode(std::slice::from_ref(&row));
+        assert_eq!(decode(&snapshot).unwrap(), [row]);
         assert!(decode("").unwrap().is_empty());
         assert!(decode("short").is_err());
     }

@@ -17,7 +17,7 @@ impl Authorization for Prompt {
         if self.pending.is_some() {
             return Err(io::Error::other("another change is pending"));
         }
-        let child = access::pkexec()?
+        let child = access::pkexec(access::installed().as_deref())?
             .args([if enabled { "on" } else { "off" }, id])
             .stdin(Stdio::null())
             .stdout(Stdio::null())
@@ -30,7 +30,7 @@ impl Authorization for Prompt {
 
     fn verify(&mut self) -> io::Result<()> {
         if self.watch.is_none() {
-            self.watch = Some(Watch::start()?);
+            self.watch = Some(Watch::start(access::installed().as_deref())?);
         }
         Ok(())
     }
@@ -39,8 +39,8 @@ impl Authorization for Prompt {
         // A denied or disconnected watcher must not start a prompt loop.
         if !self.attempted_auto_read {
             self.attempted_auto_read = true;
-            if access::automatic_reads() {
-                self.verify()?;
+            if let Some(helper) = access::installed() {
+                self.watch = Some(Watch::start(Some(&helper))?);
             }
         }
         let Some(watch) = &mut self.watch else {
