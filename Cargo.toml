@@ -1,0 +1,23 @@
+[package]
+name = "capswap"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.89"
+description = "Swap Caps Lock and Left Ctrl independently on each keyboard"
+license = "MIT"
+repository = "https://github.com/yslib/capswap"
+
+[features]
+default = ["tray"]
+tray = ["dep:libloading"]
+
+[target.'cfg(target_os = "linux")'.dependencies]
+libc = "0.2.191"
+libloading = { version = "0.8.9", optional = true }
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+strip = "symbols"
+panic = "abort"

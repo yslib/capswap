@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Capswap
+Comment=Swap Caps Lock and Left Ctrl per keyboard
+Exec=/usr/local/bin/capswap tray
+Icon=input-keyboard
+Terminal=false
+Categories=Utility;
