@@ -1,43 +1,41 @@
 //! One restricted pkexec entry point for the CLI and tray. The access file
 //! only hints when to request a live read. It never authorizes a request.
+pub(crate) mod admin;
+
 use super::{System, effective_uid, require_root};
 use crate::cli::{self, Command};
 use std::io;
 use std::os::unix::fs::MetadataExt;
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 use std::process;
 
 pub(crate) const ENTRY: &str = "__manage";
 const ACCESS: &str = "/etc/capswap/access";
+const PROGRAM: &str = "/usr/bin/capswap";
 
 fn helper_path(hint: &str, uid: u32) -> Option<&Path> {
     let mut lines = hint.lines();
     if uid == 0 || lines.next()?.parse::<u32>().ok()? != uid {
         return None;
     }
-    let path = Path::new(lines.next()?);
-    (lines.next().is_none()
-        && path.is_absolute()
-        && path.ends_with("bin/capswap")
-        && !path.components().any(|c| matches!(c, Component::ParentDir)))
-    .then_some(path)
+    (lines.next()? == PROGRAM && lines.next().is_none()).then_some(Path::new(PROGRAM))
 }
 
 // An installed frontend and a checkout may coexist. Delegate to the
 // administrator-installed executable only, never to a PATH lookup. Reject
-// symlinks and writable ancestors, just like the install-user preflight.
-fn protected_file(path: &Path) -> bool {
+// symlinks and writable ancestors, including when managing the local grant.
+fn protected_dir(path: &Path) -> bool {
     path.ancestors().all(|part| {
-        part.symlink_metadata().is_ok_and(|meta| {
-            meta.uid() == 0
-                && meta.mode() & 0o022 == 0
-                && if part == path {
-                    meta.is_file()
-                } else {
-                    meta.is_dir()
-                }
-        })
+        part.symlink_metadata()
+            .is_ok_and(|meta| meta.uid() == 0 && meta.mode() & 0o022 == 0 && meta.is_dir())
     })
+}
+
+fn protected_file(path: &Path) -> bool {
+    path.parent().is_some_and(protected_dir)
+        && path
+            .symlink_metadata()
+            .is_ok_and(|meta| meta.uid() == 0 && meta.mode() & 0o022 == 0 && meta.is_file())
 }
 
 pub(super) fn installed() -> Option<PathBuf> {
@@ -146,8 +144,8 @@ mod tests {
 
     #[test]
     fn access_hint_is_specific_to_the_installed_copy_and_account() {
-        let installed = Path::new("/usr/local/bin/capswap");
-        let hint = "1000\n/usr/local/bin/capswap\n";
+        let installed = Path::new("/usr/bin/capswap");
+        let hint = "1000\n/usr/bin/capswap\n";
         assert_eq!(helper_path(hint, 1000), Some(installed));
         assert!(helper_path(hint, 1001).is_none());
         for invalid in [
@@ -155,6 +153,8 @@ mod tests {
             "1000\nbin/capswap",
             "1000\n/opt/../bin/capswap",
             "1000\n/bin/sh",
+            "1000\n/usr/local/bin/capswap",
+            "1000\n/tmp/bin/capswap",
             "1000\n/usr/bin/capswap\nextra",
         ] {
             assert!(helper_path(invalid, 1000).is_none());
@@ -236,6 +236,8 @@ mod tests {
             &["help"],
             &["--version"],
             &["__apply", "event0"],
+            &["access", "grant", "alice"],
+            &["access", "revoke", "alice"],
             &[ENTRY, "on"],
             &["watch", "arg"],
             &["on", "/dev/input/event0"],

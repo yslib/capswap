@@ -13,6 +13,7 @@ fn usage_is_available_without_a_desktop() {
     let help = run(&["--help"]);
     assert!(help.status.success());
     assert!(String::from_utf8_lossy(&help.stdout).contains("capswap list"));
+    assert!(String::from_utf8_lossy(&help.stdout).contains("capswap access grant USER"));
     let version = run(&["--version"]);
     assert_eq!(
         String::from_utf8_lossy(&version.stdout).trim(),
@@ -27,6 +28,8 @@ fn reject_malformed_invocations_before_backend_access() {
         &["switch", "kbd", "extra"],
         &["off", "--all"],
         &["__apply"],
+        &["access", "grant"],
+        &["access", "revoke", "target", "extra"],
     ] {
         let out = run(args);
         assert!(!out.status.success());

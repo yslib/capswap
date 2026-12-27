@@ -1,0 +1,22 @@
+# Local binary package. cargo xtask supplies the version, payload and checksum.
+pkgname=@PACKAGE@
+pkgver=@VERSION@
+pkgrel=1
+pkgdesc='Swap Caps Lock and Left Ctrl independently on each keyboard'
+arch=('x86_64')
+url='https://github.com/yslib/capswap'
+license=('MIT')
+depends=('glibc' 'libgcc' 'systemd' 'polkit')
+if [[ $pkgname == capswap-cli ]]; then
+    provides=("capswap=$pkgver")
+    conflicts=('capswap')
+else
+    depends+=('glib2' 'gtk3')
+fi
+options=('!debug' '!strip')
+source=('payload.tar')
+sha256sums=('@SHA256@')
+
+package() {
+    cp -R --preserve=mode,timestamps "$srcdir/usr" "$pkgdir/"
+}

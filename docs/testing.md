@@ -2,24 +2,32 @@
 
 ## Without changing the system
 
-1. Run `make check`. Stage the installer with `make build && make install DESTDIR="$PWD/target/stage"`. No running udev instance is reloaded in staging mode.
+1. Run `cargo xtask check`. Stage into a new directory with `cargo xtask stage --destdir target/stage`. This writes no live system files. Run `cargo build --locked --release` for the checkout commands below.
 2. Run `./target/release/capswap list` and `sudo ./target/release/capswap status`. Check one row per physical keyboard, distinct IDs for two identical USB devices, and no virtual keyd keyboard.
 3. Launch `./target/release/capswap tray` as a normal user. Check for a keyboard icon and no Ayatana warning. Click the icon to open the native switch panel. Close and reopen it. If needed, use **Verify keyboard state…**. Cancelling authorization must never check a switch. Compare switches with the LIVE column of the privileged status command.
 4. Unplug and reconnect the external keyboard or switch the KVM. Only the matching row should disappear or return. No writes are required for these checks.
 
+## Arch package inspection
+
+Build as a normal user with `cargo xtask package`, then repeat with `cargo xtask package --cli-only`. Use the exact artifact paths from the output.
+
+1. Run `pacman -Qip FILE` and `bsdtar -tvf FILE` on each. Expect root ownership, an executable `usr/bin/capswap`, license, udev rule and action. Only the full package has a desktop file and GTK dependencies. Neither should contain `etc/`, local usernames, a .rules authorization grant or an install script.
+2. Check that desktop, policy and udev paths match `/usr/bin/capswap` and have no build paths. Verify the action requires `__manage` as its first argument.
+3. For an upgrade test, save the output of `capswap status` and check it again after installing a rebuilt package with pacman and restarting the tray. Previously enabled mappings and an explicit local grant should remain.
+
 ## Check authorization without changing mappings
 
-1. Build with `make build`. Quit existing tray instances before changing modes. Test the **installed** executable in an active local session. Check `command -v capswap` against the installation path.
-2. With `sudo make install`, run `capswap list` as your normal user. There should be no prompt. If device access is restricted, the tray should offer **Verify keyboard state…**. Cancel the dialog and check that it is not reopened automatically.
-3. With `sudo make install-user`, launch `capswap tray` and run `capswap status internal` without sudo. Expect no prompts. Compare the live state against `sudo capswap status internal`. An unreadable mapping should show the failing event node and reason. Compare a checkout launch against the installed program. Both should use the same installed helper.
+1. Install the package as described in the README and quit old tray instances. Test the **installed** executable in an active local session. Check that `command -v capswap` resolves to `/usr/bin/capswap`.
+2. Without a local grant, run `capswap list` as your normal user. There should be no prompt. If device access is restricted, the tray should offer **Verify keyboard state…**. Cancel the dialog and check that it is not reopened automatically.
+3. After `sudo capswap access grant "$USER"`, launch `capswap tray` and run `capswap status internal` without sudo. Expect no prompts. Compare the live state against `sudo capswap status internal`. An unreadable mapping should show the failing event node and reason. Compare a checkout launch against the installed program. Both should use the same installed helper.
 4. Inspect the action with `pkaction --verbose --action-id io.github.yslib.capswap.manage`. The path must point to the installed executable and the first argument must be `__manage`. A request from an inactive or remote session must not receive passwordless access.
-5. In the reversible trial below, use `capswap switch internal` once and toggle back via the tray. Both changes should be prompt-free with the user grant. Reinstall with `sudo make install` to verify that new changes again require authorization. Use the same prefix throughout.
+5. In the reversible trial below, use `capswap switch internal` once and toggle back via the tray. Both changes should be prompt-free with the user grant. Run `sudo capswap access revoke "$USER"` and restart the tray. Confirm new changes require authentication again.
 
 ## If a switch is missing
 
-Quit old tray instances before updating. Run `command -v capswap`, `capswap status` and `sudo /usr/local/bin/capswap status` (adjust the prefix if needed). The last command bypasses polkit for a direct read. These queries do not change mappings.
+Quit old tray instances before updating. Run `command -v capswap`, `capswap status` and `sudo /usr/bin/capswap status`. The last command bypasses polkit for a direct read. These queries do not change mappings.
 
-- If only the direct read works, check the active local login, the installed path in `/etc/capswap/access` and the polkit action. Standard installs require manual verification in the tray.
+- If only the direct read works, check the active local login, the installed path in `/etc/capswap/access` and the polkit action. Without an explicit grant, protected devices require manual verification in the tray.
 - If both report `unknown`, capture stderr along with the table. A device-open error identifies the event node. A failed keymap query also includes the ioctl name and scan code. The whole keyboard stays unavailable if one of its keyboard interfaces cannot be read.
 - If both work but the panel differs, quit the tray, run the installed `capswap tray` from a terminal and inspect its diagnostics. A running reader cannot pick up a replacement binary.
 

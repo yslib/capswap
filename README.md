@@ -19,26 +19,39 @@ The first two queries are read-only. Opening the tray does not apply a mapping. 
 
 **Already using keyd?** The LIVE column and tray switches show the physical keyboard's kernel keymap. keyd, compositor XKB options and application shortcuts can transform those keys again. For example, keyd can swap the two keys while the physical keymap reads `off`. A second swap may cancel the first. capswap warns about a detected keyd virtual keyboard and never edits or stops keyd. See the [test plan](docs/testing.md) for an isolated trial.
 
-## Install on Linux
+## Install on Arch Linux
 
-The CLI requires a supported evdev driver. Boot and hotplug persistence use udev. The tray publishes a StatusNotifierItem via GLib/GIO and opens a native GTK 3 panel. It does not load either AppIndicator library. It needs a tray host such as Waybar with its tray module or KDE Plasma. GNOME may need the AppIndicator extension.
+Build on x86_64 Arch as a normal user with Rust 1.89+ and `base-devel`. The default package contains both the CLI and tray. It requires `systemd` for udev, `polkit` for pkexec, `glib2` and `gtk3`. Have those packages available for makepkg's dependency checks. The commands below build and inspect the package without installing it.
 
-On Arch install `gtk3`, `glib2` and `polkit` for the tray. Standard interactive authorization needs a desktop polkit agent. Passwordless access needs polkit and `pkexec` even for the CLI-only build. Neither mode depends on keyd, a virtual keyboard or a capswap service.
+```sh
+cargo xtask package
+pacman -Qip target/dist/capswap-0.1.0-1-x86_64.pkg.tar.zst
+```
 
-### Choose an authorization mode
+**Migrating from the old Makefile install** — Quit the tray. Before installing the first package, run `sudo make uninstall` in the old checkout, using the original prefix (default `/usr/local`). If you already updated the checkout, use a separate checkout of the old version, e.g. `git worktree add --detach ../capswap-legacy cb464a4`. Run the old uninstall there. This preserves `/etc/capswap/enabled` and removes the old authorization. The old executable can shadow `/usr/bin/capswap`, the old policy can conflict with pacman and a same-name rule in `/etc/udev/rules.d` overrides the packaged rule. Never run the old uninstall after installing the package.
 
-After each pull, run `make build` as your regular user, then run **one** install command. Install targets copy a prebuilt executable. They reject the default release binary when sources are newer and keep the existing installation intact.
+Install or upgrade with pacman. Use the exact package filename printed by xtask for your version.
 
-| Command | Tray | CLI |
-| --- | --- | --- |
-| `sudo make install` | Verify protected state on request. Authenticate each change. | Local reads. Authenticate changes via pkexec or use sudo directly. |
-| `sudo make install-user` | Automatically verify live state and change mappings without prompts. | Read and change mappings without sudo or prompts. |
+```sh
+sudo pacman -U ./target/dist/capswap-0.1.0-1-x86_64.pkg.tar.zst
+/usr/bin/capswap status
+```
 
-The second mode grants **one account** access in its active local sessions. It uses the login that invoked sudo. An administrator can choose an account with `sudo make install-user CAPSWAP_USER=alice`. Another user install replaces the previous grant. Any program running as the authorized user in that session can request the same operations. Changes affect the whole machine, including subsequent logins.
+For a smaller CLI-only package, use `cargo xtask package --cli-only` and install the resulting `capswap-cli` package instead. It omits the GTK and GIO dependencies and desktop launcher. Both variants install the same command, udev rule and polkit action. Choose one per machine. Arch reloads udev rules through its existing pacman hook. Reconnect a device or reboot to replay a saved mapping on a fresh device.
 
-Use the installed executable (default `/usr/local/bin/capswap`). A checkout build can also delegate to that same installed helper. Only the installed helper receives the grant. Reinstall after a backend change to update the helper. Remote and inactive sessions are outside the grant. For administrative access use `sudo capswap status` or `sudo capswap switch ID`. To revoke passwordless access run `sudo make install` again. Restart the tray after changing modes or updating the executable.
+### Authorization
 
-For CLI only, use `make cli` followed by `sudo make install-cli` or `sudo make install-cli-user`. A standard CLI-only installation can use sudo without polkit. The installer places the binary under `/usr/local/bin`, a rule in `/etc/udev/rules.d` and, for a tray build, an application launcher. It reloads rules without re-triggering existing devices. Use `PREFIX=/usr` for a distro package or `DESTDIR` to stage files. No startup item is needed for the mapping.
+The default mode reads locally and asks for administrator authentication through polkit for changes or manual verification in an active local session. Run a desktop polkit agent or use `sudo capswap status` and `sudo capswap switch ID`. A normal status query never substitutes a saved value for a protected live reading.
+
+To allow passwordless use for **one named account**, run the following once after installing the package.
+
+```sh
+sudo capswap access grant "$USER"
+```
+
+The CLI and tray can then read and change mappings in that account's active local sessions. Any process running there as the authorized account can request the same limited operations. A new grant replaces the previous account. The grant and mappings survive package upgrades. To revoke the grant, run `sudo capswap access revoke "$USER"` with the authorized name. Quit and restart the tray after changing access or upgrading to end any already-authorized read stream.
+
+The tray needs a StatusNotifierItem host such as Waybar with its tray module or KDE Plasma. GNOME may need an extension. Run the tray as a regular user. Optionally add `/usr/bin/capswap tray` to your desktop's login startup list. Boot and hotplug persistence work with the tray closed and need no capswap service.
 
 ## Use
 
@@ -81,10 +94,16 @@ The root-owned file `/etc/capswap/enabled` holds the IDs with swapping enabled. 
 
 ## Uninstall
 
-Run `sudo capswap off ID` for each attached keyboard you want to restore, then `sudo make uninstall`. Quit the tray first. Uninstalling removes the udev rule, polkit files, access hint, binary and launcher. It preserves saved preferences. Current kernel mappings last until explicitly restored or until the device is reinitialized.
+Quit the tray. To restore attached keyboards, run `sudo capswap off ID` for each one you want to reset. Revoke any local grant with `sudo capswap access revoke "$USER"` before removal. Then run `sudo pacman -R capswap` (or `capswap-cli`). Pacman removes its files under `/usr`. It leaves administrator settings in `/etc` alone, including saved preferences and any unrevoked grant, which can become active again on reinstall. Current kernel maps last until explicitly restored or the device is reinitialized.
 
 ## Development
 
-`make check` runs rustfmt, Clippy, tests with and without the tray, udev rule verification and staged install tests. Node.js and xmllint enable additional policy checks when available. The tests require no root access or live keyboard. See [architecture](docs/architecture.md) and [hardware checks](docs/testing.md).
+```sh
+cargo xtask check
+cargo xtask stage --destdir ./target/stage
+cargo xtask package --format arch
+```
+
+Checks include formatting, Clippy, Rust tests with and without the tray, staging tests and udev rule validation on Linux. Staging requires an empty or new directory. Add `--cli-only` at the end of a stage or package command for a CLI build. The Arch recipe wraps the local staged binary in a package. The `deb`, `rpm`, `dmg` and `exe` formats are reserved and currently return an unsupported error. See [architecture](docs/architecture.md) and [hardware checks](docs/testing.md).
 
 MIT licensed.

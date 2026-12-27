@@ -8,12 +8,20 @@ capswap — swap Caps Lock and Left Ctrl per keyboard
   capswap list                List IDs, configured state and live keymaps
   capswap status [ID]         Show one keyboard (or all when ID is omitted)
   capswap on|off|switch [ID]  Set or toggle a keyboard (polkit or sudo on Linux)
+  capswap access grant USER   Allow one active local user to use the helper
+  capswap access revoke USER  Restore standard authorization for that user
 
 Use 'internal' for the built-in AT keyboard. Omitting ID for a change
 is only allowed with one connected keyboard. Unknown live state usually
 means that the device cannot be read. Run 'sudo capswap status' to verify.
-Use 'sudo make install-user' for passwordless access from a local active
-session. Both install modes include boot and hotplug persistence.";
+Access changes require root on Linux. Use 'sudo capswap access grant \"$USER\"'
+after installing the package to enable passwordless CLI and tray access.";
+
+#[derive(Debug, PartialEq, Eq, Clone, Copy)]
+pub(crate) enum Access {
+    Grant,
+    Revoke,
+}
 
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Command<'a> {
@@ -22,9 +30,21 @@ pub(crate) enum Command<'a> {
     Tray,
     List(Option<&'a str>),
     Update(Action, &'a str),
+    Access(Access, &'a str),
 }
 
 pub(crate) fn parse(args: &[String]) -> io::Result<Command<'_>> {
+    if let [cmd, action, user] = args
+        && cmd == "access"
+        && !user.is_empty()
+        && !user.starts_with('-')
+    {
+        match action.as_str() {
+            "grant" => return Ok(Command::Access(Access::Grant, user)),
+            "revoke" => return Ok(Command::Access(Access::Revoke, user)),
+            _ => {}
+        }
+    }
     let cmd = args.first().map(String::as_str).unwrap_or("tray");
     let id = args.get(1).map(String::as_str);
     if args.len() <= 2 && !id.is_some_and(|s| s.is_empty() || s.starts_with('-')) {
@@ -86,7 +106,7 @@ pub(crate) fn execute(
     match cmd {
         Command::Help => writeln!(out, "{HELP}"),
         Command::Version => writeln!(out, "capswap {}", env!("CARGO_PKG_VERSION")),
-        Command::Tray => unreachable!("handled by the entry point"),
+        Command::Tray | Command::Access(..) => unreachable!("handled by the entry point"),
         Command::List(id) => {
             let devices = system.keyboards()?;
             let rows = match id {
@@ -113,6 +133,12 @@ mod tests {
     fn parse_only_known_commands_and_arity() {
         let parse_args = |a: &[&str]| a.iter().map(|s| s.to_string()).collect::<Vec<_>>();
         assert_eq!(parse(&[]).unwrap(), Command::Tray);
+        for (name, action) in [("grant", Access::Grant), ("revoke", Access::Revoke)] {
+            assert_eq!(
+                parse(&parse_args(&["access", name, "alice"])).unwrap(),
+                Command::Access(action, "alice")
+            );
+        }
         assert_eq!(
             parse(&parse_args(&["switch", "internal"])).unwrap(),
             Command::Update(Action::Switch, "internal")
@@ -127,6 +153,11 @@ mod tests {
             &["on", "--all"],
             &["on", "x", "y"],
             &["__apply"],
+            &["access", "grant"],
+            &["access", "grant", ""],
+            &["access", "grant", "--all"],
+            &["access", "revoke", "a", "b"],
+            &["access", "add", "alice"],
         ] {
             assert!(parse(&parse_args(invalid)).is_err());
         }
