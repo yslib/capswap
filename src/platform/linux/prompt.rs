@@ -1,7 +1,7 @@
 //! Re-exec the restricted helper with a specific target and desired state. Only
 //! this short-lived invocation is elevated. The privileged side re-resolves ID.
-use super::{access, watch::Watch};
-use crate::model::{Authorization, Verification};
+use super::{access, effective_uid, watch::Watch};
+use crate::model::{Authorization, Dispatch, Mode, Operation, Verification};
 use std::io;
 use std::process::{Child, Stdio};
 
@@ -30,19 +30,33 @@ impl Authorization for Prompt {
         }
     }
 
-    fn start(&mut self, id: &str, enabled: bool) -> io::Result<()> {
+    fn delegate(&mut self, operation: Operation<'_>, mode: Mode) -> io::Result<Dispatch> {
         if self.pending.is_some() {
             return Err(io::Error::other("another change is pending"));
         }
-        let child = access::pkexec(access::installed().as_deref())?
-            .args([if enabled { "on" } else { "off" }, id])
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::piped())
-            .spawn()
-            .map_err(|e| io::Error::other(format!("could not start pkexec: {e}")))?;
-        self.pending = Some(child);
-        Ok(())
+        let Some(mut command) = access::command(
+            operation,
+            mode,
+            effective_uid() == 0,
+            access::installed().as_deref(),
+        )?
+        else {
+            return Ok(Dispatch::Local);
+        };
+        match mode {
+            // Synchronous requests inherit the terminal and the helper's output.
+            Mode::Blocking => access::outcome(operation, command.status().map(|s| s.code())),
+            Mode::Background => {
+                let child = command
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::piped())
+                    .spawn()
+                    .map_err(|e| io::Error::other(format!("could not start pkexec: {e}")))?;
+                self.pending = Some(child);
+                Ok(Dispatch::Delegated)
+            }
+        }
     }
 
     fn verify(&mut self) -> io::Result<()> {

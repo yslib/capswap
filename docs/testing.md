@@ -6,9 +6,12 @@
 2. Run `./target/release/capswap list` and `sudo ./target/release/capswap status`. Check one row per physical keyboard, distinct IDs for two identical USB devices, and no virtual keyd keyboard.
 3. Launch `./target/release/capswap tray` as a normal user. Check for the double-arrow icon. Click it to open the Slint switch panel. Close and reopen it. If needed, use **Verify keyboard state…**. Cancelling authorization must never check a switch. Compare switches with the LIVE column of the privileged status command.
 4. Unplug and reconnect the external keyboard or switch the KVM. Only the matching row should disappear or return. No writes are required for these checks.
-
 5. Run `capswap` without arguments in place of `capswap tray`. Start the desktop tray host after capswap and restart it while capswap is running. Confirm the icon appears both times. Close and reopen the window, then use **Quit**. Repeat on X11 and Wayland where available.
 6. With the tray stopped, run `env -u DISPLAY -u WAYLAND_DISPLAY -u DBUS_SESSION_BUS_ADDRESS ./target/release/capswap --help` and check the CLI runs without a desktop session. Try a read-only query from a VT.
+
+## Platform boundaries
+
+Run `cargo test --locked --workspace` on each target with a native toolchain. The frontend tests exercise missing privileges, stale device identities, delayed readback and changes awaiting a restart without modifying any keyboard. Check that `capswap --help` only advertises supported platform commands. On the placeholder platforms, `capswap status` should fail explicitly and opening the tray should show the backend error with no switches.
 
 ## Arch package inspection
 

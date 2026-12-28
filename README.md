@@ -29,7 +29,7 @@ On x86_64 Arch, build as a normal user with Rust 1.95+, `base-devel` and `fontco
 
 ```sh
 cargo xtask package
-pacman -Qip target/dist/capswap-0.1.0-3-x86_64.pkg.tar.zst
+pacman -Qip target/dist/capswap-0.1.0-4-x86_64.pkg.tar.zst
 ```
 
 **Migrating from the old Makefile install** — Quit the tray. Before installing the first package, run `sudo make uninstall` in the old checkout, using the original prefix (default `/usr/local`). If you already updated the checkout, use a separate checkout of the old version, e.g. `git worktree add --detach ../capswap-legacy cb464a4`. Run the old uninstall there. This preserves `/etc/capswap/enabled` and removes the old authorization. The old executable can shadow `/usr/bin/capswap`, the old policy can conflict with pacman and a same-name rule in `/etc/udev/rules.d` overrides the packaged rule. Never run the old uninstall after installing the package.
@@ -37,7 +37,7 @@ pacman -Qip target/dist/capswap-0.1.0-3-x86_64.pkg.tar.zst
 Install or upgrade with pacman. Use the exact package filename printed by xtask for your version.
 
 ```sh
-sudo pacman -U ./target/dist/capswap-0.1.0-3-x86_64.pkg.tar.zst
+sudo pacman -U ./target/dist/capswap-0.1.0-4-x86_64.pkg.tar.zst
 /usr/bin/capswap status
 ```
 

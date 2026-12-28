@@ -1,7 +1,8 @@
 //! The presenter translates verified live state and user intent for the tray.
 mod slint_view;
 
-use crate::model::{Authorization, Backend, Keyboard, Mapping, Verification};
+use crate::app::{Application, Snapshot};
+use crate::model::{Action, Authorization, Backend, Keyboard, Mapping, Mode, Operation};
 use std::io;
 use std::time::{Duration, Instant};
 
@@ -13,6 +14,7 @@ struct Row {
     /// None renders as plain text. Never draw an unchecked switch for an
     /// unreadable, partially applied or unrelated mapping.
     checked: Option<bool>,
+    restart_required: bool,
 }
 
 #[derive(Default, Debug, PartialEq, Eq)]
@@ -29,9 +31,8 @@ enum Event {
     Verify,
 }
 
-/// Last displayed snapshot and any transient error.
-#[derive(Default)]
-struct Session {
+struct Presenter<B, A> {
+    app: Application<B, A>,
     panel: Panel,
     error: Option<(Instant, String)>,
 }
@@ -52,94 +53,100 @@ fn rows(devices: &[Keyboard]) -> Vec<Row> {
                 Mapping::Custom => "custom mapping",
                 Mapping::Mixed => "mixed",
                 Mapping::Unknown(reason) => reason.as_str(),
+                _ if keyboard.restart_required => "",
                 _ if checked != Some(keyboard.configured) => "differs from saved",
                 _ => "",
             };
-            let detail = match (duplicate, note.is_empty()) {
+            let mut detail = match (duplicate, note.is_empty()) {
                 (true, false) => format!("{} · {note}", keyboard.id),
                 (true, true) => keyboard.id.clone(),
                 (false, _) => note.to_owned(),
             };
+            if keyboard.restart_required {
+                if !detail.is_empty() {
+                    detail.push_str(" · ");
+                }
+                detail.push_str(if keyboard.configured {
+                    "Restart required to turn on"
+                } else {
+                    "Restart required to turn off"
+                });
+            }
             Row {
                 id: keyboard.id.clone(),
                 label: keyboard.name.clone(),
                 detail,
                 checked,
+                restart_required: keyboard.restart_required,
             }
         })
         .collect()
 }
 
-struct Presenter<B, A> {
-    system: B,
-    authorization: A,
-}
-
 impl<B: Backend, A: Authorization> Presenter<B, A> {
+    fn new(app: Application<B, A>) -> Self {
+        Self {
+            app,
+            panel: Panel::default(),
+            error: None,
+        }
+    }
+
     fn refresh(&mut self) -> io::Result<Panel> {
-        if self.authorization.pending()? {
-            return Ok(Panel::notice("Waiting for the keyboard change…"));
-        }
-        let (devices, local) = match self.authorization.verification()? {
-            Verification::Local => (self.system.keyboards()?, true),
-            Verification::Waiting => return Ok(Panel::notice("Verifying live keyboard state…")),
-            Verification::Live(devices) => (devices, false),
-        };
-        if devices.is_empty() {
-            return Ok(Panel::notice("No keyboards detected"));
-        }
-        Ok(Panel {
-            rows: rows(&devices),
-            notice: self.system.warning().unwrap_or_default().to_owned(),
-            offer_verification: local
-                && devices
-                    .iter()
-                    .any(|k| matches!(k.mapping, Mapping::Unknown(_))),
+        Ok(match self.app.snapshot()? {
+            Snapshot::Applying => Panel::notice("Waiting for the keyboard change…"),
+            Snapshot::Verifying => Panel::notice("Verifying live keyboard state…"),
+            Snapshot::Ready { devices, .. } if devices.is_empty() => {
+                Panel::notice("No keyboards detected")
+            }
+            Snapshot::Ready {
+                devices,
+                offer_verification,
+            } => Panel {
+                rows: rows(&devices),
+                notice: self.app.warning().unwrap_or_default().to_owned(),
+                offer_verification,
+            },
         })
     }
 
-    fn respond(&mut self, panel: &Panel, event: Event) -> io::Result<()> {
+    fn respond(&mut self, event: Event) -> io::Result<()> {
         match event {
-            Event::Open => {
-                self.authorization.panel_opened();
-                Ok(())
-            }
-            Event::Verify if panel.offer_verification => self.authorization.verify(),
+            Event::Open => self.app.panel_opened(),
+            Event::Verify if self.panel.offer_verification => self.app.verify()?,
             Event::Toggle(id) => {
-                if let Some(row) = panel.rows.iter().find(|row| row.id == id)
+                if let Some(row) = self.panel.rows.iter().find(|row| row.id == id)
+                    && !row.restart_required
                     && let Some(value) = row.checked
                 {
-                    self.authorization.start(&row.id, !value)?;
+                    let op = Operation::Update(Action::Set(!value), &row.id);
+                    self.app.execute(op, Mode::Background)?;
                 }
-                Ok(())
             }
-            _ => Ok(()),
+            _ => {}
         }
+        Ok(())
     }
 
-    /// Apply one event to the last displayed snapshot, then read back the result.
-    /// Only a changed snapshot requires a redraw.
-    fn step(&mut self, session: &mut Session, event: Event) -> bool {
+    /// Resolve the event against the last displayed snapshot, then read back.
+    fn step(&mut self, event: Event) -> bool {
         let now = Instant::now();
         if !matches!(event, Event::Refresh) {
-            session.error = self
-                .respond(&session.panel, event)
-                .err()
-                .map(|e| (now, e.to_string()));
+            self.error = self.respond(event).err().map(|e| (now, e.to_string()));
         }
         let mut panel = self.refresh().unwrap_or_else(|e| {
-            session.error = Some((now, e.to_string()));
+            self.error = Some((now, e.to_string()));
             Panel::default()
         });
-        if let Some((time, message)) = &session.error
+        if let Some((time, message)) = &self.error
             && (panel.offer_verification || now.duration_since(*time) < Duration::from_secs(12))
         {
             panel.notice.clone_from(message);
         }
-        if panel == session.panel {
+        if panel == self.panel {
             return false;
         }
-        session.panel = panel;
+        self.panel = panel;
         true
     }
 }
@@ -154,13 +161,9 @@ impl Panel {
 }
 
 pub(crate) fn run(
-    system: impl Backend + 'static,
-    authorization: impl Authorization + 'static,
+    app: Application<impl Backend + 'static, impl Authorization + 'static>,
 ) -> io::Result<()> {
-    slint_view::run(Presenter {
-        system,
-        authorization,
-    })
+    slint_view::run(Presenter::new(app))
 }
 
 #[cfg(test)]

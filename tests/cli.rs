@@ -15,8 +15,16 @@ fn run(args: &[&str]) -> Output {
 fn usage_is_available_without_a_desktop() {
     let help = run(&["--help"]);
     assert!(help.status.success());
-    assert!(String::from_utf8_lossy(&help.stdout).contains("capswap list"));
-    assert!(String::from_utf8_lossy(&help.stdout).contains("capswap access grant USER"));
+    let usage = String::from_utf8_lossy(&help.stdout);
+    assert!(usage.contains("capswap list"));
+    assert_eq!(
+        usage.contains("capswap access grant USER"),
+        cfg!(target_os = "linux")
+    );
+    if !cfg!(target_os = "linux") {
+        assert!(!usage.contains("sudo"));
+        assert!(!usage.contains("polkit"));
+    }
     let version = run(&["--version"]);
     assert_eq!(
         String::from_utf8_lossy(&version.stdout).trim(),
@@ -32,7 +40,10 @@ fn reject_malformed_invocations_before_backend_access() {
         &["off", "--all"],
         &["__apply"],
         &["access", "grant"],
+        &["access", "grant", ""],
+        &["access", "grant", "--all"],
         &["access", "revoke", "target", "extra"],
+        &["access", "add", "alice"],
     ] {
         let out = run(args);
         assert!(!out.status.success());

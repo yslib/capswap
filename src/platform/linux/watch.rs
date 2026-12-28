@@ -99,6 +99,7 @@ fn decode(line: &str) -> io::Result<Vec<Keyboard>> {
                 configured,
                 mapping,
                 ambiguous,
+                restart_required: false,
             })
         })
         .collect()
@@ -198,6 +199,7 @@ mod tests {
             mapping: Mapping::Swapped,
             configured: false,
             ambiguous: false,
+            restart_required: false,
         };
         let output = encode(&[row.clone(), row.clone()]);
         row.name = "Foo Bar Keyboard".into();
@@ -208,6 +210,7 @@ mod tests {
             configured: false,
             mapping: Mapping::Unknown("event7 · Permission denied".into()),
             ambiguous: false,
+            restart_required: false,
         };
         let snapshot = encode(std::slice::from_ref(&row));
         assert_eq!(decode(&snapshot).unwrap(), [row]);
