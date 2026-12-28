@@ -1,8 +1,8 @@
 # Capswap 设计与开发指南
 
-本文面向维护者和本地开发 agent，记录产品语义、实现边界和改动时需要保留的行为。以 [16c4d50](https://github.com/yslib/capswap/commit/16c4d50b074abc060200d8b59b24e38ca9de8e15) 的 Linux 实现为基线。Windows 和 macOS 目前只有接口，文末单列扩展方案。
+本文说明 Capswap 的键盘识别、映射读写、托盘联动和授权机制，并列出开发与验收入口。Linux 提供完整的键盘后端，Windows 和 macOS 目前只有接口。
 
-[安装和使用](../README.md) · [英文架构概览](architecture.md) · [硬件验收](testing.md) · [修改入口与验证](#修改入口与验证)
+[安装和使用](usage.md) · [英文架构概览](architecture.md) · [硬件验收](testing.md) · [修改入口与验证](#修改入口与验证)
 
 ## 产品约束
 
@@ -13,7 +13,7 @@ Capswap 只交换物理 Caps Lock 和左 Ctrl，右 Ctrl 保持原样。典型�
 1. **显示可信。** 开关表示刚从设备读回的映射。读不到、存在歧义或映射异常时，显示原因，不能把未知画成关闭。
 2. **同时在线的键盘可独立操作。** 无法区分时拒绝写入。换端口后允许出现新 ID，也接受同型号替换设备继承同一端口的配置。
 3. **键位交给系统持久化。** 正常启动和热插拔不依赖登录、桌面、托盘或常驻的 capswap 服务。固件和早期磁盘解锁界面不在保证范围内。
-4. **联动只属于当前托盘进程。** 解除联动保留当前键位。退出后再次启动，从独立模式读取现状，不恢复历史布局。
+4. **联动只属于当前托盘进程。** 解除联动保留当前键位。每次启动都从独立模式读取当前映射。
 5. **保持交付简单。** CLI、Slint 托盘和受限提权入口共用一个二进制。安装、升级和卸载由包管理器负责。
 
 ## 三种状态
@@ -71,13 +71,13 @@ CLI 查询以制表符分隔，列顺序为 `ID`、`SAVED`、`LIVE`、`KEYBOARD`
 | 当前情形 | 用户动作或事件 | 结果 |
 | --- | --- | --- |
 | 独立，所有键盘可编辑且读数相同 | 选择 Linked | 采用共同读数，不写设备或规则 |
-| 独立，读数有开有关 | 选择 Linked | 提供 All on、All off、Cancel。选择期间行内容变化则取消旧选择 |
+| 独立，读数有开有关 | 选择 Linked | 提供 All on、All off、Cancel。选择期间行内容变化则取消本次选择 |
 | 独立，存在不可编辑的键盘 | 选择联动 | 禁用入口，先解决读回、映射或身份问题 |
 | 没有键盘 | 选择 Linked 并指定目标 | 只记住目标，等待设备，不发送空批次 |
 | 选定统一值或切换联动开关 | 提交批次 | 暂存 `pending`。请求成功并取得下一份可用快照后采用新目标。失败时放弃待确认值 |
 | 联动，出现新连接 | 新实例首次可编辑 | 读数与目标不同时尝试一次单设备设置。每次刷新最多发出一次写入 |
 | 联动，现有设备被外部修改或写入失败 | 下一次读取 | 展开差异，保留真实读数。当所有设备都可编辑时提供 Reapply to all |
-| 联动 | 返回 Independent | 清空联动会话，不写设备、不修改规则、不恢复旧值 |
+| 联动 | 返回 Independent | 清空联动会话，保留各设备的当前映射和规则 |
 | 任一模式 | 关闭面板或退出托盘 | 关闭面板仍刷新。Quit 结束会话，已生效的映射和规则保留 |
 
 共享开关只有在非空集合内每一行都读到同一值时才显示。即使这个值与联动目标相反，开关也以读数为准。设备不同步时可检查每一行的状态。新连接按 `(id, instance)` 识别，写入前先标记已处理，避免失败后每秒弹窗。未验证的连接等到可编辑再判断。
@@ -139,11 +139,11 @@ CLI 查询以制表符分隔，列顺序为 `ID`、`SAVED`、`LIVE`、`KEYBOARD`
 
 唯一的键位持久化载体是 `/etc/udev/rules.d/90-capswap-<fingerprint>.rules`。当 systemd-udev 处理匹配的输入设备 `add` 事件时，它设置两个 `KEYBOARD_KEY_*` 属性并调用 `keyboard` 内置功能。重载只让新规则可用于后续事件，当前设备由上面的 evdev 路径即时处理。无需触发全系统设备事件，也无需在 udev 中启动 capswap。
 
-修改规则时有三处容易破坏兼容性。
+生成和识别规则时要注意以下三点。
 
-- 同一行上的多个父节点匹配条件必须在同一祖先上成立。旧版 USB 路径回退需要把根集线器条件与输入设备条件拆成两行。
+- 同一行上的多个父节点匹配条件必须在同一祖先上成立。USB 设备只有 `ID_PATH` 时，需要把根集线器条件与输入设备条件拆成两行。
 - `IMPORT{builtin}="keyboard"` 在单独一行执行，前一行先设置键码和带指纹的事件标记。同一行的匹配操作会早于属性赋值执行。
-- 当前用生成文本逐字确认文件归属。缺失为 `SAVED=off`，完全一致为 `on`，不可读、不安全或不一致为 `unknown`。同名但内容不同的文件不会被覆盖或删除。**更改注释、空格、排序、路径回退或指纹算法前，要用旧版规则验证升级和关闭路径。** 指纹变化可能留下仍生效的旧文件，正文变化可能令现有文件无法识别。
+- 当前用生成文本逐字确认文件归属。缺失为 `SAVED=off`，完全一致为 `on`，不可读、不安全或不一致为 `unknown`。同名但内容不同的文件不会被覆盖或删除。更改注释、空格、排序、路径匹配或指纹算法时，要验证已生成的规则仍可被识别和关闭。指纹变化可能导致程序找不到仍在生效的规则，正文变化可能导致内容比对失败。
 
 ## 授权与快照
 
@@ -158,11 +158,11 @@ CLI 查询以制表符分隔，列顺序为 `ID`、`SAVED`、`LIVE`、`KEYBOARD`
 
 [软件包策略](../packaging/linux/io.github.yslib.capswap.policy) 绑定固定程序路径和第一个参数 `__manage`。[本地规则模板](../src/platform/linux/access/49-capswap.rules.in) 将授权限定为指定用户在本地活动会话中以 root 运行已安装程序的受限入口。免密授权覆盖该账户在这个会话中运行的所有进程。`/etc/capswap/access` 只记录 UID 和已安装程序路径，供前端决定何时请求委托。它不存键位，也不授予权限。
 
-托盘写入与状态读取分开。写入使用短生命周期 helper，`Snapshot::Applying` 期间隐藏开关。[watch.rs](../src/platform/linux/watch.rs) 的高权限只读进程只向管道输出快照，不接受命令。每轮查询前记录 `CLOCK_BOOTTIME`，查询后等待 750 ms。前端只保留最新快照，要求采样开始时间晚于写入结束后的失效点，且距当前不足 2 秒。等待时显示 `Verifying`，避免延迟到达的旧值覆盖新状态。
+托盘写入与状态读取分开。写入使用短生命周期 helper，`Snapshot::Applying` 期间隐藏开关。[watch.rs](../src/platform/linux/watch.rs) 的高权限只读进程只向管道输出快照，不接受命令。每轮查询前记录 `CLOCK_BOOTTIME`，查询后等待 750 ms。前端只保留最新快照，要求采样开始时间晚于写入结束后的失效点，且距当前不足 2 秒。等待时显示 `Verifying`，避免延迟到达的快照覆盖当前状态。
 
-关闭面板后托盘仍每秒刷新。托盘持有 Presenter 和联动会话，只保留面板的弱引用。Wayland 隐藏窗口时会销毁原生窗口，复用旧组件可能丢失尺寸限制。重新打开时创建新面板，即使快照没变化也要渲染一次。失败的写入不会自动重试，但不同的新连接可能各自触发一次授权。撤销授权或升级后应退出旧托盘再重启，结束已获授权的读取进程。Linux 的 [tray.rs](../src/platform/linux/tray.rs) 通过会话总线等待 StatusNotifierWatcher 出现，具体注册与窗口由 Slint 管理。
+关闭面板后托盘仍每秒刷新。托盘持有 Presenter 和联动会话，只保留面板的弱引用。Wayland 隐藏窗口时会销毁原生窗口，重新打开时创建新面板以保持尺寸限制。即使快照没变化也要渲染一次。失败的写入不会自动重试，但不同的新连接可能各自触发一次授权。修改授权或升级软件包后需重启托盘，结束已获授权的读取进程。Linux 的 [tray.rs](../src/platform/linux/tray.rs) 通过会话总线等待 StatusNotifierWatcher 出现，具体注册与窗口由 Slint 管理。
 
-## 扩展平台与发布
+## 平台扩展
 
 共用模型通过 `Backend::link_capability` 表达约束。无需在每把键盘之外再维护一份全局偏好。选择能力取决于实际映射机制。同一操作系统也可以有不同能力的后端。
 
@@ -176,14 +176,14 @@ CLI 查询以制表符分隔，列顺序为 `ID`、`SAVED`、`LIVE`、`KEYBOARD`
 
 **未来的 macOS 后端。** 先验证系统接口能否按设备读回、持久化以及何时生效，再选择能力。两个平台当前均使用 [unsupported.rs](../src/platform/unsupported.rs)，没有实际改键功能。新增实现时在 `platform/mod.rs` 选择平台类型，并提供各自的 `Backend` 和 `Authorization`。保持 CLI 和 Presenter 不依赖平台 API。
 
+## Arch Linux 打包与安装
+
 [Cargo.toml](../Cargo.toml) 中 Slint 采用 winit、软件渲染和内置系统托盘。release 使用体积优先优化、LTO、单个代码生成单元、符号剥离和 panic abort。约 10.5 MiB 是当前 Arch 二进制的参考体积，具体数值随工具链变化。评估新依赖时用同一工具链比较最终可执行文件，单独记录压缩包大小。替换 UI 时保留 Presenter 的事件、快照和读回约束。
 
-[xtask](../xtask/src/main.rs) 只在开发和打包时运行。[Linux 暂存](../xtask/src/linux.rs) 生成 `usr/` 树，[Arch 适配器](../xtask/src/arch.rs) 在 x86_64 GNU/Linux 上启用 RELR，计算载荷校验和并渲染 [PKGBUILD](../packaging/arch/PKGBUILD.in)，随后调用 makepkg。产物位于 `target/dist/`。应用本身不负责复制二进制。deb、rpm、dmg 和 exe 的发布入口仍为预留。
+在 x86_64 Arch Linux 上，用普通用户在仓库根目录运行 `cargo xtask package`。[xtask](../xtask/src/main.rs) 调用 [Linux 暂存模块](../xtask/src/linux.rs) 构建单个可执行文件并生成 `usr/` 目录树。[Arch 适配器](../xtask/src/arch.rs) 启用 RELR，计算归档校验和，渲染 [PKGBUILD](../packaging/arch/PKGBUILD.in)，再调用 `makepkg`。打包完成后，终端最后一行会打印 `target/dist/` 下的实际包路径。
 
-软件包提供二进制、桌面入口、图标、许可证和 polkit action。机器专属规则和授权留在 `/etc`，不会随软件包被删除。升级和卸载需要注意以下两点。
-
-- 从 Arch `0.1.0-4` 及更早版本迁移时先记录旧设置。在新版本中对每把需要交换的键盘执行一次 `capswap on ID`，即使 `LIVE` 已开启。旧 `/etc/capswap/enabled` 不再参与运行，旧哈希无法还原离线设备的完整匹配条件。
-- 卸载前按需关闭交换并撤销本地授权。保留下来的 udev 规则在卸载后仍可生效。断开的设备需重新接入处理，或由管理员核实后单独清理相应规则。详见 [README](../README.md#uninstall)。
+- **安装、升级和重装**都使用 `sudo pacman -U` 加本次构建输出的包路径。更新前退出托盘，完成后重新启动。软件包提供 `/usr/bin/capswap`、桌面入口、图标、许可证和 polkit action。设备规则和本地授权由 Capswap 写入 `/etc`，更新时保留。详见 [安装步骤](usage.md#install-on-arch-linux)。
+- **卸载**使用 `sudo pacman -R capswap`。如果要恢复默认键位或撤销免密授权，请在卸载前处理。卸载后保留的 udev 规则仍然生效。详见 [卸载步骤](usage.md#uninstall)。
 
 ## 修改入口与验证
 
@@ -193,8 +193,8 @@ CLI 查询以制表符分隔，列顺序为 `ID`、`SAVED`、`LIVE`、`KEYBOARD`
 | 托盘与联动 | [Presenter 测试](../src/tray/tests.rs)、[link.rs](../src/tray/link.rs) | 取消、授权失败、同时到达、同 ID 快速重连、外部修改、解除联动零写入 |
 | 新键盘或选择器 | [discovery.rs](../src/platform/linux/discovery.rs)、[selectors.rs](../src/platform/linux/selectors.rs) | 同型号同序列号、复合接口、端口变化、USB 根集线器版本、属性特殊字符 |
 | 写入与原生规则 | [evdev.rs](../src/platform/linux/evdev.rs)、[rules.rs](../src/platform/linux/rules.rs) | 第二个键写入失败、读回不符、规则冲突、重载失败、撤销部分写入 |
-| 提权与读取 | [access.rs](../src/platform/linux/access.rs)、[watch.rs](../src/platform/linux/watch.rs) | 无授权、取消、管道断开、旧快照延迟到达、安装版本不同 |
-| 软件包 | [Linux 暂存测试](../xtask/src/linux.rs)、[验收清单](testing.md) | 只含一个二进制，无设备专属配置、无旧回放规则，升级保留授权 |
+| 提权与读取 | [access.rs](../src/platform/linux/access.rs)、[watch.rs](../src/platform/linux/watch.rs) | 无授权、取消、管道断开、写入前的快照延迟到达、安装版本不同 |
+| 软件包 | [Linux 暂存测试](../xtask/src/linux.rs)、[验收清单](testing.md) | 只含一个可执行文件，包内无本地授权或 udev 规则，升级保留已有设置 |
 
 在仓库根目录执行 `cargo xtask check`，覆盖格式、Clippy 和工作区测试。Linux 选择器测试在可用时调用 `udevadm verify`。只检查规则语法不能证明设备会匹配或驱动接受写入。调试时可先运行以下命令，不会安装应用或修改键位。
 
@@ -205,7 +205,7 @@ cargo build --release --locked
 sudo ./target/release/capswap status
 ```
 
-**避免误测旧版本。** 本地有免密授权时，从工作树启动的 CLI 或托盘也可能把请求委托给已安装的 `/usr/bin/capswap`。上面的最后一条只读命令直接运行当前构建。对比已安装版本时分别记录命令路径以及 `SAVED` 和 `LIVE`。
+**区分工作树构建与已安装程序。** 本地有免密授权时，从工作树启动的 CLI 或托盘也可能把请求委托给已安装的 `/usr/bin/capswap`。上面的最后一条只读命令直接运行当前构建。对比已安装版本时分别记录命令路径以及 `SAVED` 和 `LIVE`。
 
 没有外接键盘时，x86_64 Arch 用户可用普通账户运行 [`bash tests/linux-vm.sh`](testing.md#two-usb-keyboards-without-extra-hardware)。它在临时虚拟机中用 Linux 驱动和 systemd-udevd 测试 AT 键盘、两把同型号同序列号的 USB 键盘、重连与回滚。测试不会把主机键盘传入虚拟机。
 

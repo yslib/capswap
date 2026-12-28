@@ -1,6 +1,6 @@
 # Architecture
 
-See the [design and development guide in Chinese](design.md) for design decisions, worked examples, compatibility constraints and a guide to the source and tests.
+See the [design and development guide in Chinese](design.md) for worked examples, implementation constraints and links to source files and tests.
 
 ## Runtime boundaries
 
@@ -38,7 +38,7 @@ Return `ApplyResult::RestartRequired` for a deferred change. Subsequent snapshot
 
 ## Linux authorization
 
-Both frontends use `platform::linux::access` to run `/usr/bin/pkexec <helper-path> __manage …`. The helper checks effective UID 0, accepts only live queries, a read-only watch and `on`, `off` or `switch`. It validates selectors and lets the backend resolve IDs against newly enumerated devices. It accepts no GUI requests, arbitrary commands, udev events or device paths. The backend invokes a fixed udevadm command when rules change. A root CLI call runs directly.
+Both frontends use `platform::linux::access` to run `/usr/bin/pkexec <helper-path> __manage …`. The helper checks effective UID 0, accepts only live queries, a read-only watch and `on`, `off` or `switch`. It validates selectors and lets the backend resolve IDs against newly enumerated devices. It accepts no GUI requests, arbitrary commands or device paths. The backend invokes a fixed udevadm command when rules change. A root CLI call runs directly.
 
 The package owns the system action. Local administrators opt in to passwordless access for one account with `sudo capswap access grant USER`. The Linux platform handles grant and revoke before public command parsing. They require root and are excluded from the restricted helper's allowlist.
 
@@ -50,11 +50,13 @@ The grant command checks the account, packaged policy, protected executable and 
 
 ## Packaging
 
-`cargo xtask` is a separate workspace member. It shares the package version with the application and has no runtime role. The default Cargo build still selects only capswap. The Linux staging step builds one locked release binary and prepares a new `usr/` tree. The launcher and polkit action both invoke that executable. Only a tray invocation initializes the GUI. Absolute paths refer to the installed system. The package contains neither local authorization grants nor udev rules.
+On x86_64 Arch Linux, [`cargo xtask package`](../xtask/src/main.rs) builds a single package for the CLI, tray and privileged helper. The `xtask` workspace member shares the application version and runs only at build time. The [Linux staging step](../xtask/src/linux.rs) builds the release binary with the locked dependencies and prepares the `usr/` tree. Both the desktop launcher and the polkit action reference `/usr/bin/capswap`.
 
-The lockfile lets Slint and Swash share one version each of `skrifa` and `read-fonts`. Check for duplicates with `cargo tree --locked -d` after dependency updates. The Arch adapter passes `-Wl,-z,pack-relative-relocs` through `cargo rustc` only when linking the application. This keeps the glibc 2.36 requirement for packed relative relocations local to Arch packaging.
+The [Arch adapter](../xtask/src/arch.rs) enables packed relative relocations with `-Wl,-z,pack-relative-relocs` for the application. The [package recipe](../packaging/arch/PKGBUILD.in) requires glibc 2.36 or newer for this feature. The adapter archives the staged files, computes their checksum and renders a PKGBUILD in a private build directory. It runs `makepkg` and prints the resulting package path under `target/dist/`.
 
-The Arch adapter computes a checksum over the staged tar archive and renders a local PKGBUILD in a private build directory. It invokes makepkg without installation flags and publishes the completed package under `target/dist`. The recipe uses the local payload and is intended for building from this checkout, not direct publication to the AUR. New Linux packagers can reuse staging. Other OS formats can add their own adapters at the format dispatcher without changing the keyboard backend.
+[Pacman handles installation and upgrades](usage.md#install-on-arch-linux). The package installs files under `/usr`. The local grant and per-keyboard udev rules live under `/etc` and persist across upgrades, reinstalls and removal.
+
+After dependency updates, run `cargo tree --locked -d` to check whether Slint and Swash still share a single version of each font dependency, including `skrifa` and `read-fonts`.
 
 ## Identity and state
 
@@ -62,7 +64,7 @@ Discovery groups sysfs nodes by physical parent. Each open checks the character 
 
 An enabled keyboard has one generated `/etc/udev/rules.d/90-capswap-<fingerprint>.rules`. The fingerprint selects the filename. The contents match actual device properties, validated against sysfs and the udev database. USB uses the model, controller, root hub revision, port chain and interfaces. Serial changes leave the same slot usable. Receiver children and Bluetooth devices also require a usable unique ID. AT keyboards use the physical path and translation type. Ambiguous slots cannot be modified.
 
-SAVED reports the result of comparing the expected native rule to the installed file. A missing file means off. An unreadable or differing file means unknown. There is no separate list of enabled keyboards. Only live evdev readings drive switches. Errors preserve the failing node and system error through the status pipe.
+SAVED reports the result of comparing the expected native rule to the installed file. A missing file means off. An unreadable or differing file means unknown. Only live evdev readings drive switches. Errors preserve the failing node and system error through the status pipe.
 
 ## Commit path
 
