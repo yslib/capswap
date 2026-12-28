@@ -204,29 +204,58 @@ pub(super) fn run(
     presenter: Presenter<impl Backend + 'static, impl Authorization + 'static>,
 ) -> io::Result<()> {
     let error = |e: slint::PlatformError| io::Error::other(e.to_string());
-    let window = KeyboardPanel::new().map_err(error)?;
     let tray = TrayIcon::new().map_err(error)?;
-    let weak = window.as_weak();
+    slint::set_xdg_app_id("capswap").map_err(error)?;
     let state = RefCell::new(presenter);
-    let dispatch = Rc::new(move |event| {
-        let Some(window) = weak.upgrade() else { return };
-        let open = matches!(event, Event::Open);
-        let mut presenter = state.borrow_mut();
-        if presenter.step(event) {
-            render(&window, &presenter.panel);
+    // Wayland destroys the native window on hide. Reusing the Slint component
+    // can lose its fixed size constraints on the next show. Keep only a weak
+    // handle while the tray owns the session, including when the panel is shut.
+    let active = Rc::new(RefCell::new(slint::Weak::<KeyboardPanel>::default()));
+    let dispatch = Rc::new({
+        let active = active.clone();
+        move |event| {
+            let mut presenter = state.borrow_mut();
+            let opening = matches!(event, Event::Open);
+            let changed = presenter.step(event);
+            if (changed || opening)
+                && let Some(window) = active.borrow().upgrade()
+            {
+                render(&window, &presenter.panel);
+            }
         }
-        if open && let Err(e) = window.show() {
-            eprintln!("capswap: {e}");
-        }
-    });
-    tray.on_open_panel({
-        let dispatch = dispatch.clone();
-        move || dispatch(Event::Open)
     });
     tray.on_refresh({
         let dispatch = dispatch.clone();
         move || dispatch(Event::Refresh)
     });
+    tray.on_open_panel(move || {
+        let current = active
+            .borrow()
+            .upgrade()
+            .filter(|w| w.window().is_visible());
+        let window = if let Some(window) = current {
+            window
+        } else {
+            let window = match KeyboardPanel::new() {
+                Ok(window) => window,
+                Err(e) => {
+                    eprintln!("capswap: {e}");
+                    return;
+                }
+            };
+            bind_panel(&window, dispatch.clone());
+            *active.borrow_mut() = window.as_weak();
+            window
+        };
+        dispatch(Event::Open);
+        if let Err(e) = window.show() {
+            eprintln!("capswap: {e}");
+        }
+    });
+    slint::run_event_loop().map_err(error)
+}
+
+fn bind_panel(window: &KeyboardPanel, dispatch: Rc<impl Fn(Event) + 'static>) {
     window.on_link({
         let dispatch = dispatch.clone();
         move |link| dispatch(if link { Event::Link } else { Event::Unlink })
@@ -259,5 +288,4 @@ pub(super) fn run(
     window.on_quit(|| {
         let _ = slint::quit_event_loop();
     });
-    slint::run_event_loop().map_err(error)
 }

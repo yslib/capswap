@@ -6,8 +6,14 @@
 2. Run `./target/release/capswap list` and `sudo ./target/release/capswap status`. Check one row per physical keyboard, distinct IDs for two identical USB devices, and no virtual keyd keyboard.
 3. Launch `./target/release/capswap tray` as a normal user. Check for the double-arrow icon. Click it to open the Slint switch panel. Close and reopen it. If needed, use **Verify keyboard state…**. Cancelling authorization must never check a switch. Compare switches with the LIVE column of the privileged status command.
 4. Unplug and reconnect the external keyboard or switch the KVM. Only the matching row should disappear or return. No writes are required for these checks.
-5. Run `capswap` without arguments in place of `capswap tray`. Start the desktop tray host after capswap and restart it while capswap is running. Confirm the icon appears both times. Close and reopen the window, then use **Quit**. Repeat on X11 and Wayland where available.
+5. Run `capswap` without arguments in place of `capswap tray`. Start the desktop tray host after capswap and restart it while capswap is running. Confirm the icon appears both times. Close and reopen the window twice with the same keyboard inventory. Check that the compact size, readings and link mode survive reopening. On a tiling Wayland desktop, check that the panel still floats if it floated on first open. Then use **Quit**. Repeat on X11 and Wayland where available.
 6. With the tray stopped, run `env -u DISPLAY -u WAYLAND_DISPLAY -u DBUS_SESSION_BUS_ADDRESS ./target/release/capswap --help` and check the CLI runs without a desktop session. Try a read-only query from a VT.
+
+## Two USB keyboards without extra hardware
+
+On x86_64 Arch Linux, run `bash tests/linux-vm.sh` as a regular user. This optional test needs `qemu-system-x86`, `mkinitcpio-busybox`, `cpio` and the stock kernel image for the running kernel in `/usr/lib/modules/$(uname -r)/vmlinuz`. It uses KVM when available and can fall back to software emulation.
+
+The script builds the checkout and boots a temporary RAM filesystem twice, once for translated AT scan codes and once for raw AT scan codes. Both guests run systemd-udevd with one AT keyboard and two USB keyboards with the same model and serial. The guest has no host disks, USB passthrough, network or keyd. It exercises evdev writes, ambiguous selection, mixed-state refusal, independent settings, driver reconnection, native rule replay and batch rollback. The last error about the missing udev reload command is deliberate. Look for `CAPSWAP_VM_PASSED` on both runs and exit status 0. Real KVM switches, firmware, login and desktop authorization still need hardware checks.
 
 ## Platform boundaries
 
@@ -38,6 +44,19 @@ Quit old tray instances before updating. Run `command -v capswap`, `capswap stat
 - If only the direct read works, check the active local login, the installed path in `/etc/capswap/access` and the polkit action. Without an explicit grant, protected devices require manual verification in the tray.
 - If both report `unknown`, capture stderr along with the table. A device-open error identifies the event node. A failed keymap query also includes the ioctl name and scan code. The whole keyboard stays unavailable if one of its keyboard interfaces cannot be read.
 - If both work but the panel differs, quit the tray, run the installed `capswap tray` from a terminal and inspect its diagnostics. A running reader cannot pick up a replacement binary.
+
+### Leftovers after a Makefile install
+
+If the package is already installed, do not run the old `make uninstall`. It also removes the package's polkit action. Check for these files from the default Makefile prefix.
+
+| File | Evidence of the old installation |
+| --- | --- |
+| `/usr/local/share/applications/capswap.desktop` | Launches `/usr/local/bin/capswap tray` and can shadow the packaged desktop entry |
+| `/etc/udev/rules.d/90-capswap.rules` | Invokes `/usr/local/bin/capswap __apply` |
+| `/etc/capswap/access` | Second line is `/usr/local/bin/capswap` |
+| `/etc/polkit-1/rules.d/49-capswap.rules` | Makefile grant for the old program path |
+
+Have an administrator back up and move aside only confirmed legacy files. Keep the package's action, current grants, any `90-capswap-<fingerprint>.rules` files and the old `/etc/capswap/enabled` list. Reload udev rules if the old replay rule was removed. An old grant or access hint can cause `access grant` to refuse to overwrite an unmanaged file. After cleanup, follow the [authorization instructions](../README.md#authorization) if passwordless access is desired. Compare both columns with `sudo /usr/bin/capswap status`. Run `/usr/bin/capswap on ID` for each keyboard that should stay swapped after reboot, even if LIVE already says on.
 
 ## Reversible hardware trial
 
