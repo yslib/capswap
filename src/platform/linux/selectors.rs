@@ -186,25 +186,16 @@ fn render_with(keyboard: &Keyboard, db: &Path) -> io::Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::io::Write;
-    use std::process::{Command, Stdio};
+    use std::process::Command;
 
-    fn verify(text: &str) {
-        let result = Command::new("udevadm")
-            .args(["verify", "/dev/stdin"])
-            .stdin(Stdio::piped())
-            .spawn();
-        if matches!(&result, Err(e) if e.kind() == io::ErrorKind::NotFound) {
-            return;
+    fn verify(dir: &Path, text: &str) {
+        // udevadm resolves the rule path, which fails for a pipe at /dev/stdin.
+        let path = dir.join("90-capswap-test.rules");
+        fs::write(&path, text).unwrap();
+        match Command::new("udevadm").arg("verify").arg(&path).status() {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+            result => assert!(result.unwrap().success(), "invalid rule:\n{text}"),
         }
-        let mut child = result.unwrap();
-        child
-            .stdin
-            .take()
-            .unwrap()
-            .write_all(text.as_bytes())
-            .unwrap();
-        assert!(child.wait().unwrap().success());
     }
 
     #[test]
@@ -244,7 +235,7 @@ mod tests {
         assert_eq!(expected.matches("IMPORT{builtin}").count(), 1);
         assert!(!expected.contains(&keyboard.name));
         assert!(!expected.contains("event0"));
-        verify(&expected);
+        verify(&root, &expected);
         keyboard.nodes.reverse();
         keyboard.id = keyboard.id.replace("aaaa", "bbbb");
         assert_eq!(render_with(&keyboard, &root).unwrap(), expected);
@@ -266,7 +257,7 @@ mod tests {
         .unwrap();
         let fallback = render_with(&keyboard, &root).unwrap();
         assert!(fallback.contains("CAPSWAP_ROOT_"));
-        verify(&fallback);
+        verify(&root, &fallback);
         fs::remove_dir_all(root).unwrap();
     }
 

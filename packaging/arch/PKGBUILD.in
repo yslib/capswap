@@ -1,7 +1,7 @@
 # Local binary package. cargo xtask supplies the version, payload and checksum.
 pkgname=capswap
 pkgver=@VERSION@
-pkgrel=5
+pkgrel=6
 pkgdesc='Swap Caps Lock and Left Ctrl per keyboard with native udev rules'
 arch=('x86_64')
 url='https://github.com/yslib/capswap'

@@ -160,7 +160,7 @@ CLI 查询以制表符分隔，列顺序为 `ID`、`SAVED`、`LIVE`、`KEYBOARD`
 
 托盘写入与状态读取分开。写入使用短生命周期 helper，`Snapshot::Applying` 期间隐藏开关。[watch.rs](../src/platform/linux/watch.rs) 的高权限只读进程只向管道输出快照，不接受命令。每轮查询前记录 `CLOCK_BOOTTIME`，查询后等待 750 ms。前端只保留最新快照，要求采样开始时间晚于写入结束后的失效点，且距当前不足 2 秒。等待时显示 `Verifying`，避免延迟到达的旧值覆盖新状态。
 
-关闭面板后 Slint 仍每秒刷新。失败的写入不会自动重试，但不同的新连接可能各自触发一次授权。撤销授权或升级后应退出旧托盘再重启，结束已获授权的读取进程。Linux 的 [tray.rs](../src/platform/linux/tray.rs) 通过会话总线等待 StatusNotifierWatcher 出现，具体注册与窗口由 Slint 管理。
+关闭面板后托盘仍每秒刷新。托盘持有 Presenter 和联动会话，只保留面板的弱引用。Wayland 隐藏窗口时会销毁原生窗口，复用旧组件可能丢失尺寸限制。重新打开时创建新面板，即使快照没变化也要渲染一次。失败的写入不会自动重试，但不同的新连接可能各自触发一次授权。撤销授权或升级后应退出旧托盘再重启，结束已获授权的读取进程。Linux 的 [tray.rs](../src/platform/linux/tray.rs) 通过会话总线等待 StatusNotifierWatcher 出现，具体注册与窗口由 Slint 管理。
 
 ## 扩展平台与发布
 
@@ -206,5 +206,7 @@ sudo ./target/release/capswap status
 ```
 
 **避免误测旧版本。** 本地有免密授权时，从工作树启动的 CLI 或托盘也可能把请求委托给已安装的 `/usr/bin/capswap`。上面的最后一条只读命令直接运行当前构建。对比已安装版本时分别记录命令路径以及 `SAVED` 和 `LIVE`。
+
+没有外接键盘时，x86_64 Arch 用户可用普通账户运行 [`bash tests/linux-vm.sh`](testing.md#two-usb-keyboards-without-extra-hardware)。它在临时虚拟机中用 Linux 驱动和 systemd-udevd 测试 AT 键盘、两把同型号同序列号的 USB 键盘、重连与回滚。测试不会把主机键盘传入虚拟机。
 
 涉及设备、权限或打包的变更，按 [Linux 验收清单](testing.md) 分别验证模拟测试、真实键盘和实际桌面。特别检查关闭托盘后重新插拔、普通登录界面、VT、KVM 切换及相同型号键盘的独立性。记录哪些场景用模拟设备完成，哪些在真机上通过。

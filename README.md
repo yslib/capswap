@@ -31,17 +31,19 @@ On x86_64 Arch, build as a normal user with Rust 1.95+, `base-devel` and `fontco
 
 ```sh
 cargo xtask package
-pacman -Qip target/dist/capswap-0.1.0-5-x86_64.pkg.tar.zst
+pacman -Qip target/dist/capswap-0.1.0-6-x86_64.pkg.tar.zst
 ```
 
 **Migrating from the old Makefile install** — Quit the tray. Before installing the first package, run `sudo make uninstall` in the old checkout, using the original prefix (default `/usr/local`). If you already updated the checkout, use a separate checkout of the old version, e.g. `git worktree add --detach ../capswap-legacy cb464a4`. Run the old uninstall there. This preserves `/etc/capswap/enabled` and removes the old authorization. The old executable can shadow `/usr/bin/capswap`, the old policy can conflict with pacman and a leftover `90-capswap.rules` could try to start the retired helper. Never run the old uninstall after installing the package.
+
+If you installed the package before removing the Makefile installation, check for [leftover launchers, rules and grants](docs/testing.md#leftovers-after-a-makefile-install).
 
 **Upgrading from 0.1.0-4 or earlier** — Quit the old tray. Note the keyboards with SAVED on, or consult the old `/etc/capswap/enabled` list. Pacman removes the old packaged replay rule. The new backend leaves the legacy list untouched and never reads it. No changes to keyd or your existing polkit grant are needed for this migration.
 
 Install or upgrade with pacman. Use the exact package filename printed by xtask for your version.
 
 ```sh
-sudo pacman -U ./target/dist/capswap-0.1.0-5-x86_64.pkg.tar.zst
+sudo pacman -U ./target/dist/capswap-0.1.0-6-x86_64.pkg.tar.zst
 /usr/bin/capswap status
 ```
 
