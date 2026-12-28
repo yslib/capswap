@@ -4,7 +4,7 @@ use std::{fs, io, path::Path, process::Command};
 
 const RECIPE: &str = include_str!("../../packaging/arch/PKGBUILD.in");
 
-pub fn package(cli_only: bool) -> io::Result<()> {
+pub fn package() -> io::Result<()> {
     if linux::TARGET != "x86_64-unknown-linux-gnu" {
         return Err(io::Error::new(
             io::ErrorKind::Unsupported,
@@ -13,19 +13,15 @@ pub fn package(cli_only: bool) -> io::Result<()> {
     }
     let dist = root().join("target/dist");
     fs::create_dir_all(&dist)?;
-    let work = dist.join(format!(
-        ".{}-{}",
-        linux::package_name(cli_only),
-        std::process::id()
-    ));
+    let work = dist.join(format!(".capswap-{}", std::process::id()));
     fs::create_dir(&work)?;
-    let result = build(&work, &dist, cli_only);
+    let result = build(&work, &dist);
     let cleanup = fs::remove_dir_all(&work);
     result.and(cleanup)
 }
 
-fn build(work: &Path, dist: &Path, cli_only: bool) -> io::Result<()> {
-    linux::stage(&work.join("stage"), cli_only)?;
+fn build(work: &Path, dist: &Path) -> io::Result<()> {
+    linux::stage(&work.join("stage"))?;
     run(Command::new("bsdtar").current_dir(work).args([
         "-cf",
         "payload.tar",
@@ -46,9 +42,7 @@ fn build(work: &Path, dist: &Path, cli_only: bool) -> io::Result<()> {
         return Err(io::Error::other("cannot checksum the Arch payload"));
     }
 
-    let name = linux::package_name(cli_only);
     let recipe = RECIPE
-        .replace("@PACKAGE@", name)
         .replace("@VERSION@", env!("CARGO_PKG_VERSION"))
         .replace("@SHA256@", digest);
     fs::write(work.join("PKGBUILD"), recipe)?;

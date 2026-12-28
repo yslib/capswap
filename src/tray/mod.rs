@@ -1,7 +1,5 @@
-//! State and user intent only. Renderers never see an evdev path or a process.
-mod ffi;
-mod gtk;
-mod notifier;
+//! The presenter translates verified live state and user intent for the tray.
+mod slint_view;
 
 use crate::model::{Authorization, Backend, Keyboard, Mapping, Verification};
 use std::io;
@@ -27,15 +25,15 @@ struct Panel {
 enum Event {
     Open,
     Refresh,
-    Toggle(usize),
+    Toggle(String),
     Verify,
-    Quit,
 }
 
-/// Native and toolkit-based views can each own their own event loop.
-trait View {
-    fn render(&mut self, panel: &Panel);
-    fn wait(&mut self, panel: &Panel) -> Event;
+/// Last displayed snapshot and any transient error.
+#[derive(Default)]
+struct Session {
+    panel: Panel,
+    error: Option<(Instant, String)>,
 }
 
 fn rows(devices: &[Keyboard]) -> Vec<Row> {
@@ -107,8 +105,8 @@ impl<B: Backend, A: Authorization> Presenter<B, A> {
                 Ok(())
             }
             Event::Verify if panel.offer_verification => self.authorization.verify(),
-            Event::Toggle(index) => {
-                if let Some(row) = panel.rows.get(index)
+            Event::Toggle(id) => {
+                if let Some(row) = panel.rows.iter().find(|row| row.id == id)
                     && let Some(value) = row.checked
                 {
                     self.authorization.start(&row.id, !value)?;
@@ -119,35 +117,30 @@ impl<B: Backend, A: Authorization> Presenter<B, A> {
         }
     }
 
-    fn show(&mut self, view: &mut impl View) {
-        let mut previous = None;
-        let mut error = None;
-        loop {
-            let now = Instant::now();
-            let mut panel = self.refresh().unwrap_or_else(|e| {
-                error = Some((now, e.to_string()));
-                Panel::default()
-            });
-            if let Some((time, message)) = &error
-                && (panel.offer_verification || now.duration_since(*time) < Duration::from_secs(12))
-            {
-                panel.notice.clone_from(message);
-            }
-            if previous.as_ref() != Some(&panel) {
-                view.render(&panel);
-            }
-            let event = view.wait(&panel);
-            if matches!(event, Event::Quit) {
-                return;
-            }
-            if !matches!(event, Event::Refresh) {
-                error = self
-                    .respond(&panel, event)
-                    .err()
-                    .map(|e| (Instant::now(), e.to_string()));
-            }
-            previous = Some(panel);
+    /// Apply one event to the last displayed snapshot, then read back the result.
+    /// Only a changed snapshot requires a redraw.
+    fn step(&mut self, session: &mut Session, event: Event) -> bool {
+        let now = Instant::now();
+        if !matches!(event, Event::Refresh) {
+            session.error = self
+                .respond(&session.panel, event)
+                .err()
+                .map(|e| (now, e.to_string()));
         }
+        let mut panel = self.refresh().unwrap_or_else(|e| {
+            session.error = Some((now, e.to_string()));
+            Panel::default()
+        });
+        if let Some((time, message)) = &session.error
+            && (panel.offer_verification || now.duration_since(*time) < Duration::from_secs(12))
+        {
+            panel.notice.clone_from(message);
+        }
+        if panel == session.panel {
+            return false;
+        }
+        session.panel = panel;
+        true
     }
 }
 
@@ -160,14 +153,14 @@ impl Panel {
     }
 }
 
-pub(crate) fn run(system: impl Backend, authorization: impl Authorization) -> io::Result<()> {
-    let mut view = gtk::Tray::new()?;
-    Presenter {
+pub(crate) fn run(
+    system: impl Backend + 'static,
+    authorization: impl Authorization + 'static,
+) -> io::Result<()> {
+    slint_view::run(Presenter {
         system,
         authorization,
-    }
-    .show(&mut view);
-    Ok(())
+    })
 }
 
 #[cfg(test)]

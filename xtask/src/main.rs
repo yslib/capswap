@@ -10,8 +10,8 @@ use std::process::{Command, ExitCode};
 
 const HELP: &str = "\
 cargo xtask check
-cargo xtask stage --destdir DIR [--cli-only]
-cargo xtask package [--format arch] [--cli-only]
+cargo xtask stage --destdir DIR
+cargo xtask package [--format arch]
 
 Stage builds a Linux release into an empty directory. Package defaults to
 Arch on Linux and writes to target/dist. Other formats are reserved.";
@@ -40,16 +40,16 @@ fn cargo() -> Command {
 
 fn check() -> io::Result<()> {
     run(cargo().args(["fmt", "--all", "--", "--check"]))?;
-    for features in [
-        &["--workspace"][..],
-        &["-p", "capswap", "--no-default-features"],
-    ] {
-        run(cargo()
-            .args(["clippy", "--locked", "--all-targets"])
-            .args(features)
-            .args(["--", "-D", "warnings"]))?;
-        run(cargo().args(["test", "--locked"]).args(features))?;
-    }
+    run(cargo().args([
+        "clippy",
+        "--locked",
+        "--workspace",
+        "--all-targets",
+        "--",
+        "-D",
+        "warnings",
+    ]))?;
+    run(cargo().args(["test", "--locked", "--workspace"]))?;
     #[cfg(target_os = "linux")]
     run(Command::new("udevadm")
         .current_dir(root())
@@ -57,13 +57,11 @@ fn check() -> io::Result<()> {
     Ok(())
 }
 
-fn package(format: &str, cli_only: bool) -> io::Result<()> {
+fn package(format: &str) -> io::Result<()> {
     #[cfg(target_os = "linux")]
     if format == "arch" {
-        return arch::package(cli_only);
+        return arch::package();
     }
-    #[cfg(not(target_os = "linux"))]
-    let _ = cli_only;
 
     match format {
         "arch" | "deb" | "rpm" | "dmg" | "exe" => Err(io::Error::new(
@@ -81,25 +79,20 @@ fn package(format: &str, cli_only: bool) -> io::Result<()> {
 }
 
 fn dispatch(args: &[&str]) -> io::Result<()> {
-    let cli_only = args.ends_with(&["--cli-only"]);
-    let args = args.strip_suffix(&["--cli-only"]).unwrap_or(args);
     match args {
-        [] | ["help" | "--help" | "-h"] if !cli_only => {
+        [] | ["help" | "--help" | "-h"] => {
             println!("{HELP}");
             Ok(())
         }
-        ["check"] if !cli_only => check(),
+        ["check"] => check(),
         #[cfg(target_os = "linux")]
-        ["stage", "--destdir", dir] if !dir.is_empty() => linux::stage(Path::new(dir), cli_only),
-        ["package", "--format", format] => package(format, cli_only),
-        ["package"] => package(
-            match std::env::consts::OS {
-                "windows" => "exe",
-                "macos" => "dmg",
-                _ => "arch",
-            },
-            cli_only,
-        ),
+        ["stage", "--destdir", dir] if !dir.is_empty() => linux::stage(Path::new(dir)),
+        ["package", "--format", format] => package(format),
+        ["package"] => package(match std::env::consts::OS {
+            "windows" => "exe",
+            "macos" => "dmg",
+            _ => "arch",
+        }),
         _ => Err(io::Error::new(io::ErrorKind::InvalidInput, HELP)),
     }
 }
@@ -133,6 +126,8 @@ mod tests {
             &["stage"][..],
             &["stage", "--destdir", ""],
             &["package", "--install"],
+            &["package", "--cli-only"],
+            &["stage", "--destdir", "test", "--cli-only"],
             &["package", "--format", "unknown"],
         ] {
             assert_eq!(

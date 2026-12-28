@@ -2,6 +2,13 @@
 use std::io;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
+#[cfg_attr(
+    not(target_os = "linux"),
+    allow(
+        dead_code,
+        reason = "only the Linux backend produces device state so far"
+    )
+)]
 pub(crate) enum Mapping {
     Normal,
     Swapped,
@@ -40,14 +47,19 @@ pub(crate) enum Action {
     Switch,
 }
 
-#[cfg(all(feature = "tray", target_os = "linux"))]
+#[cfg_attr(
+    not(target_os = "linux"),
+    allow(
+        dead_code,
+        reason = "only the Linux backend produces device state so far"
+    )
+)]
 pub(crate) enum Verification {
     Local,
     Waiting,
     Live(Vec<Keyboard>),
 }
 
-#[cfg(all(feature = "tray", target_os = "linux"))]
 /// Privilege prompts must not block the GUI thread.
 pub(crate) trait Authorization {
     /// A deliberate panel open can retry automatic access after a session

@@ -4,13 +4,15 @@
 
 - `model` defines the keyboard snapshot, mapping states, actions and backend contract.
 - `cli` handles argument validation and tab-separated output. The executable selects a platform and routes private udev and polkit invocations before starting any UI.
-- `tray::Presenter` derives a panel from observed snapshots. `tray::View` owns rendering and event dispatch. The GIO adapter advertises a StatusNotifierItem with `ItemIsMenu=false`. Tray clicks present the GTK 3 window. GTK owns its switches and defers state changes until the next verified reading. Both adapters load dynamically. A unified renderer can implement the same interface without depending on Linux key handling.
+- `tray::Presenter` derives a panel from observed snapshots. It resolves switch events by keyboard ID against the last displayed snapshot. Only verified normal and swapped states allow changes. A pending operation hides switches until a fresh reading arrives.
+- `tray::slint_view` owns the shared Slint `SystemTrayIcon`, window, timer and switches. A tray activation refreshes the data before showing the window. Closing the window keeps the icon alive. **Quit** ends the event loop. The UI never opens a device or starts a privileged process directly.
+- `platform::linux::tray` waits for the session bus watcher at login. It subscribes before checking current ownership to avoid missing a startup event. Slint handles subsequent re-registration. No other platform needs the Linux D-Bus setup.
 - `Authorization` separates permission requests from the presenter. The Linux implementation launches a fresh process for a change. A separate optional read-only child publishes live device snapshots to the tray through a pipe. It has no command channel.
 - `platform::linux` implements `Backend`. Future Windows and macOS backends can expose a single machine-wide keyboard. Unsupported platforms currently return an explicit error.
 
 ## Linux authorization
 
-Both frontends use `platform::linux::access` to run `/usr/bin/pkexec <helper-path> __manage …`. The helper checks effective UID 0, accepts only live queries, a read-only watch (tray builds) and `on`, `off` or `switch`. It validates selectors and lets the backend resolve IDs against newly enumerated devices. It cannot launch the GUI, run a program, replay a udev event or accept a device path. A root CLI call runs directly. A denied write is never retried.
+Both frontends use `platform::linux::access` to run `/usr/bin/pkexec <helper-path> __manage …`. The helper checks effective UID 0, accepts only live queries, a read-only watch and `on`, `off` or `switch`. It validates selectors and lets the backend resolve IDs against newly enumerated devices. It cannot launch the GUI, run a program, replay a udev event or accept a device path. A root CLI call runs directly. A denied write is never retried.
 
 The package owns the system action. Local administrators opt in to passwordless access for one account with `sudo capswap access grant USER`. The entry point handles grant and revoke directly. They require root and are excluded from the restricted helper's allowlist.
 
@@ -22,7 +24,7 @@ The grant command checks the account, packaged policy, protected executable and 
 
 ## Packaging
 
-`cargo xtask` is a separate workspace member. It shares the package version with the application and has no runtime role. The default Cargo build still selects only capswap. The Linux staging step builds the selected feature set with the lockfile and prepares a new `usr/` tree. Absolute paths in the launcher, policy and udev rule always refer to the installed system. No user settings or authorization rules go into the package.
+`cargo xtask` is a separate workspace member. It shares the package version with the application and has no runtime role. The default Cargo build still selects only capswap. The Linux staging step builds one locked release binary and prepares a new `usr/` tree. The launcher, udev rule and polkit action all invoke that same executable. Only a tray invocation initializes the GUI. Absolute paths in the launcher, policy and udev rule always refer to the installed system. No user settings or authorization rules go into the package.
 
 The Arch adapter computes a checksum over the staged tar archive and renders a local PKGBUILD in a private build directory. It invokes makepkg without installation flags and publishes the completed package under `target/dist`. The recipe uses the local payload and is intended for building from this checkout, not direct publication to the AUR. Arch's systemd hook reloads rules in `/usr/lib/udev/rules.d`. New Linux packagers can reuse staging. Other OS formats can add their own adapters at the format dispatcher without changing the keyboard backend.
 

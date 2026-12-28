@@ -1,7 +1,6 @@
 mod cli;
 mod model;
 mod platform;
-#[cfg(all(feature = "tray", target_os = "linux"))]
 mod tray;
 
 use std::{env, io, process::ExitCode};
@@ -42,13 +41,9 @@ fn run() -> io::Result<()> {
         }
     }
     if matches!(command, cli::Command::Tray) {
-        #[cfg(all(feature = "tray", target_os = "linux"))]
+        #[cfg(target_os = "linux")]
+        platform::wait_for_tray().map_err(io::Error::other)?;
         return tray::run(system, platform::Prompt::default());
-        #[cfg(not(all(feature = "tray", target_os = "linux")))]
-        return Err(io::Error::new(
-            io::ErrorKind::Unsupported,
-            "tray unavailable in this build, use 'capswap --help'",
-        ));
     }
     #[cfg(target_os = "linux")]
     if platform::access::delegate(&command, &args)? {

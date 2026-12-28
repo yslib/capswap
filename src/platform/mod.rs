@@ -3,12 +3,10 @@
 
 #[cfg(target_os = "linux")]
 mod linux;
-#[cfg(all(feature = "tray", target_os = "linux"))]
-pub(crate) use linux::Prompt;
 #[cfg(target_os = "linux")]
-pub(crate) use linux::{System, access, replay};
+pub(crate) use linux::{Prompt, System, access, replay, wait_for_tray};
 
 #[cfg(not(target_os = "linux"))]
 mod unsupported;
 #[cfg(not(target_os = "linux"))]
-pub(crate) use unsupported::System;
+pub(crate) use unsupported::{Prompt, System};

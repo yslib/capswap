@@ -133,6 +133,7 @@ mod tests {
     fn parse_only_known_commands_and_arity() {
         let parse_args = |a: &[&str]| a.iter().map(|s| s.to_string()).collect::<Vec<_>>();
         assert_eq!(parse(&[]).unwrap(), Command::Tray);
+        assert_eq!(parse(&parse_args(&["tray"])).unwrap(), Command::Tray);
         for (name, action) in [("grant", Access::Grant), ("revoke", Access::Revoke)] {
             assert_eq!(
                 parse(&parse_args(&["access", name, "alice"])).unwrap(),

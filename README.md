@@ -1,12 +1,16 @@
 # capswap
 
+<a href="https://slint.dev/"><img alt="Made with Slint" src="https://raw.githubusercontent.com/slint-ui/slint/v1.19.1/logo/MadeWithSlint-logo-whitebg.png" width="106"></a>
+
 Swap **Caps Lock** and **Left Ctrl** on individual Linux keyboards. Right Ctrl keeps its own keycode. A laptop keyboard and an external keyboard can use different layouts at the same time.
 
-One executable provides the CLI, tray, and a short udev action. The kernel performs the remap. Closing the tray leaves the keymaps in place. Windows and macOS have a reserved backend interface only.
+One `capswap` executable provides the CLI, Slint tray, privileged operations and udev action. Run `capswap` or `capswap tray` to start the tray. CLI commands run without a graphical session or a running tray. The Linux kernel performs the remap, so quitting the tray leaves keymaps in place.
+
+The tray and panel are shared across desktop platforms. Only Linux has a keyboard backend. Windows and macOS report that remapping is unavailable.
 
 ## Try it without changing anything
 
-Build with stable Rust 1.89 or newer. Run these commands from the checkout.
+Use Rust 1.95 or newer. Linux builds need a native toolchain, pkg-config and Fontconfig development files. Run these commands from the checkout.
 
 ```sh
 cargo build --release --locked
@@ -21,11 +25,11 @@ The first two queries are read-only. Opening the tray does not apply a mapping. 
 
 ## Install on Arch Linux
 
-Build on x86_64 Arch as a normal user with Rust 1.89+ and `base-devel`. The default package contains both the CLI and tray. It requires `systemd` for udev, `polkit` for pkexec, `glib2` and `gtk3`. Have those packages available for makepkg's dependency checks. The commands below build and inspect the package without installing it.
+On x86_64 Arch, build as a normal user with Rust 1.95+, `base-devel` and `fontconfig`. The single package installs `/usr/bin/capswap`, its launcher and icon, the udev rule, polkit policy and license files. It uses Slint's software renderer on Wayland and X11. The [Arch recipe](packaging/arch/PKGBUILD.in) lists the runtime libraries, including the display backends and a TrueType font provider. Have the dependencies installed for makepkg's checks. These commands build and inspect the package without installing it.
 
 ```sh
 cargo xtask package
-pacman -Qip target/dist/capswap-0.1.0-1-x86_64.pkg.tar.zst
+pacman -Qip target/dist/capswap-0.1.0-2-x86_64.pkg.tar.zst
 ```
 
 **Migrating from the old Makefile install** — Quit the tray. Before installing the first package, run `sudo make uninstall` in the old checkout, using the original prefix (default `/usr/local`). If you already updated the checkout, use a separate checkout of the old version, e.g. `git worktree add --detach ../capswap-legacy cb464a4`. Run the old uninstall there. This preserves `/etc/capswap/enabled` and removes the old authorization. The old executable can shadow `/usr/bin/capswap`, the old policy can conflict with pacman and a same-name rule in `/etc/udev/rules.d` overrides the packaged rule. Never run the old uninstall after installing the package.
@@ -33,11 +37,11 @@ pacman -Qip target/dist/capswap-0.1.0-1-x86_64.pkg.tar.zst
 Install or upgrade with pacman. Use the exact package filename printed by xtask for your version.
 
 ```sh
-sudo pacman -U ./target/dist/capswap-0.1.0-1-x86_64.pkg.tar.zst
+sudo pacman -U ./target/dist/capswap-0.1.0-2-x86_64.pkg.tar.zst
 /usr/bin/capswap status
 ```
 
-For a smaller CLI-only package, use `cargo xtask package --cli-only` and install the resulting `capswap-cli` package instead. It omits the GTK and GIO dependencies and desktop launcher. Both variants install the same command, udev rule and polkit action. Choose one per machine. Arch reloads udev rules through its existing pacman hook. Reconnect a device or reboot to replay a saved mapping on a fresh device.
+If you previously installed `capswap-cli`, allow pacman to remove the conflicting package when installing `capswap`. Both used the same executable path. Saved mappings and existing account grants remain in `/etc/capswap`. Quit the old tray before upgrading and start it again afterward. Arch reloads udev rules through its existing pacman hook. Reconnect a device or reboot to replay a saved mapping on a fresh device.
 
 ### Authorization
 
@@ -51,7 +55,7 @@ sudo capswap access grant "$USER"
 
 The CLI and tray can then read and change mappings in that account's active local sessions. Any process running there as the authorized account can request the same limited operations. A new grant replaces the previous account. The grant and mappings survive package upgrades. To revoke the grant, run `sudo capswap access revoke "$USER"` with the authorized name. Quit and restart the tray after changing access or upgrading to end any already-authorized read stream.
 
-The tray needs a StatusNotifierItem host such as Waybar with its tray module or KDE Plasma. GNOME may need an extension. Run the tray as a regular user. Optionally add `/usr/bin/capswap tray` to your desktop's login startup list. Boot and hotplug persistence work with the tray closed and need no capswap service.
+The Linux tray waits for a StatusNotifierItem host such as Waybar with its tray module or KDE Plasma. GNOME may need an extension. If your desktop has no tray host, the program keeps waiting without opening a window. Run the tray as a regular user. Optionally add `/usr/bin/capswap tray` to your desktop's login startup list. Boot and hotplug persistence work with the tray closed and need no capswap service.
 
 ## Use
 
@@ -59,7 +63,7 @@ The tray needs a StatusNotifierItem host such as Waybar with its tray module or 
 capswap tray
 ```
 
-Click the keyboard icon to open the switch panel. Closing the panel keeps the tray running. **Quit** stops the tray and its status reader.
+Click the double-arrow icon to open the switch panel. Closing the panel keeps the tray running. **Quit** stops the tray and its status reader.
 
 Run these CLI commands in another terminal. Each of the last three commands changes the mapping.
 
@@ -94,7 +98,7 @@ The root-owned file `/etc/capswap/enabled` holds the IDs with swapping enabled. 
 
 ## Uninstall
 
-Quit the tray. To restore attached keyboards, run `sudo capswap off ID` for each one you want to reset. Revoke any local grant with `sudo capswap access revoke "$USER"` before removal. Then run `sudo pacman -R capswap` (or `capswap-cli`). Pacman removes its files under `/usr`. It leaves administrator settings in `/etc` alone, including saved preferences and any unrevoked grant, which can become active again on reinstall. Current kernel maps last until explicitly restored or the device is reinitialized.
+Quit the tray. To restore attached keyboards, run `sudo capswap off ID` for each one you want to reset. Revoke any local grant with `sudo capswap access revoke "$USER"` before removal. Then run `sudo pacman -R capswap`. Pacman removes its files under `/usr`. It leaves administrator settings in `/etc` alone, including saved preferences and any unrevoked grant, which can become active again on reinstall. Current kernel maps last until explicitly restored or the device is reinitialized.
 
 ## Development
 
@@ -104,6 +108,6 @@ cargo xtask stage --destdir ./target/stage
 cargo xtask package --format arch
 ```
 
-Checks include formatting, Clippy, Rust tests with and without the tray, staging tests and udev rule validation on Linux. Staging requires an empty or new directory. Add `--cli-only` at the end of a stage or package command for a CLI build. The Arch recipe wraps the local staged binary in a package. The `deb`, `rpm`, `dmg` and `exe` formats are reserved and currently return an unsupported error. See [architecture](docs/architecture.md) and [hardware checks](docs/testing.md).
+Checks include formatting, Clippy, Rust tests, staging tests and udev rule validation on Linux. Staging requires an empty or new directory. The Arch recipe wraps the local staged binary in a package. The `deb`, `rpm`, `dmg` and `exe` formats are reserved and currently return an unsupported error. See [architecture](docs/architecture.md) and [hardware checks](docs/testing.md).
 
-MIT licensed.
+The capswap source is [MIT licensed](LICENSE). The GUI uses Slint under its [royalty-free desktop license](packaging/LicenseRef-Slint-Royalty-free-2.0.md).

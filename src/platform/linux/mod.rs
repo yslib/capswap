@@ -1,10 +1,9 @@
 //! Linux implementation. Resolve device IDs again in the privileged process.
-#[cfg(feature = "tray")]
 mod prompt;
-#[cfg(feature = "tray")]
+mod tray;
 mod watch;
-#[cfg(feature = "tray")]
 pub(crate) use prompt::Prompt;
+pub(crate) use tray::wait_for_tray;
 pub(crate) mod access;
 mod discovery;
 mod evdev;

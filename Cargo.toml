@@ -2,18 +2,19 @@
 name = "capswap"
 version.workspace = true
 edition = "2024"
-rust-version = "1.89"
+rust-version.workspace = true
 description = "Swap Caps Lock and Left Ctrl independently on each keyboard"
 license = "MIT"
 repository = "https://github.com/yslib/capswap"
 
-[features]
-default = ["tray"]
-tray = ["dep:libloading"]
+[dependencies.slint]
+version = "=1.19.1"
+default-features = false
+features = ["std", "compat-1-18", "backend-winit", "renderer-software", "system-tray"]
 
 [target.'cfg(target_os = "linux")'.dependencies]
 libc = "0.2.191"
-libloading = { version = "0.8.9", optional = true }
+zbus = "5.19.1"
 
 [profile.release]
 opt-level = "z"
@@ -29,3 +30,4 @@ resolver = "3"
 
 [workspace.package]
 version = "0.1.0"
+rust-version = "1.95"
