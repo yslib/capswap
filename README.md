@@ -8,6 +8,8 @@ One `capswap` executable provides the CLI, Slint tray and privileged operations.
 
 The tray and panel are shared across desktop platforms. Only Linux has a keyboard backend. Windows and macOS report that remapping is unavailable.
 
+[中文设计与开发指南](docs/design.md) · [Architecture](docs/architecture.md) · [Linux acceptance checks](docs/testing.md)
+
 ## Try it without changing anything
 
 Use Rust 1.95 or newer. Linux builds need a native toolchain, pkg-config and Fontconfig development files. Run these commands from the checkout.
