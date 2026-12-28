@@ -2,11 +2,10 @@
 //! only hints when to request a live read. It never authorizes a request.
 pub(super) mod admin;
 
-use super::{effective_uid, require_root};
+use super::{effective_uid, files::protected_file, require_root};
 use crate::model::{Action, Dispatch, Mode, Operation};
 use crate::platform::Entry;
 use std::io;
-use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::process;
 
@@ -22,23 +21,7 @@ fn helper_path(hint: &str, uid: u32) -> Option<&Path> {
     (lines.next()? == PROGRAM && lines.next().is_none()).then_some(Path::new(PROGRAM))
 }
 
-// An installed frontend and a checkout may coexist. Delegate to the
-// administrator-installed executable only, never to a PATH lookup. Reject
-// symlinks and writable ancestors, including when managing the local grant.
-fn protected_dir(path: &Path) -> bool {
-    path.ancestors().all(|part| {
-        part.symlink_metadata()
-            .is_ok_and(|meta| meta.uid() == 0 && meta.mode() & 0o022 == 0 && meta.is_dir())
-    })
-}
-
-fn protected_file(path: &Path) -> bool {
-    path.parent().is_some_and(protected_dir)
-        && path
-            .symlink_metadata()
-            .is_ok_and(|meta| meta.uid() == 0 && meta.mode() & 0o022 == 0 && meta.is_file())
-}
-
+// Never resolve an installed privileged helper via PATH.
 pub(super) fn installed() -> Option<PathBuf> {
     if !protected_file(Path::new(ACCESS)) {
         return None;
@@ -61,13 +44,18 @@ pub(super) fn pkexec(installed: Option<&Path>) -> io::Result<process::Command> {
 // Keep the installed helper's wire format stable. Only keyboard operations can
 // be represented here, and no other arguments from the caller are forwarded.
 fn helper_args(operation: Operation<'_>) -> (&'static str, &str) {
-    match operation {
-        Operation::List(None) => ("list", ""),
-        Operation::List(Some(id)) => ("status", id),
-        Operation::Update(Action::Set(true), id) => ("on", id),
-        Operation::Update(Action::Set(false), id) => ("off", id),
-        Operation::Update(Action::Switch, id) => ("switch", id),
-    }
+    let (action, id) = match operation {
+        Operation::List(None) => return ("list", ""),
+        Operation::List(Some(id)) => return ("status", id),
+        Operation::Update(action, id) => (action, id),
+        Operation::All(action) => (action, "--all"),
+    };
+    let verb = match action {
+        Action::Set(true) => "on",
+        Action::Set(false) => "off",
+        Action::Switch => "switch",
+    };
+    (verb, id)
 }
 
 fn validate_id(id: &str) -> io::Result<()> {
@@ -94,6 +82,7 @@ pub(super) fn command(
         (Mode::Blocking, _) if root => return Ok(None),
         (Mode::Blocking, Operation::List(_)) if helper.is_none() => return Ok(None),
         (Mode::Blocking, _) => {}
+        (Mode::Background, Operation::All(Action::Set(_))) => {}
         (Mode::Background, Operation::Update(Action::Set(_), id)) if !id.is_empty() => {}
         (Mode::Background, _) => {
             return Err(io::Error::new(
@@ -103,7 +92,9 @@ pub(super) fn command(
         }
     }
     let (verb, id) = helper_args(operation);
-    validate_id(id)?;
+    if !matches!(operation, Operation::All(_)) {
+        validate_id(id)?;
+    }
     let mut child = pkexec(helper)?;
     child.arg(verb);
     if !id.is_empty() {
@@ -142,7 +133,7 @@ fn restricted(args: &[String]) -> io::Result<Operation<'_>> {
     let operation = Operation::parse(args)
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "invalid helper operation"))?;
     match operation {
-        Operation::List(None) => {}
+        Operation::List(None) | Operation::All(_) => {}
         Operation::List(Some(id)) | Operation::Update(_, id) => validate_id(id)?,
     }
     Ok(operation)
@@ -207,6 +198,9 @@ mod tests {
             (Operation::List(None), &["list"][..]),
             (Operation::List(Some("internal")), &["status", "internal"]),
             (Operation::Update(Action::Switch, ""), &["switch"]),
+            (Operation::All(Action::Set(true)), &["on", "--all"]),
+            (Operation::All(Action::Set(false)), &["off", "--all"]),
+            (Operation::All(Action::Switch), &["switch", "--all"]),
             (
                 Operation::Update(Action::Set(true), "usb:a:1"),
                 &["on", "usb:a:1"],
@@ -219,7 +213,10 @@ mod tests {
             for mode in [Mode::Blocking, Mode::Background] {
                 let launch = command(op, mode, false, Some(Path::new(PROGRAM)));
                 if matches!(mode, Mode::Background)
-                    && !matches!(op, Operation::Update(Action::Set(_), _))
+                    && !matches!(
+                        op,
+                        Operation::Update(Action::Set(_), _) | Operation::All(Action::Set(_))
+                    )
                 {
                     assert!(launch.is_err());
                     continue;
@@ -236,6 +233,8 @@ mod tests {
         }
         for op in [
             Operation::Update(Action::Set(true), ""),
+            Operation::Update(Action::Set(true), "--all"),
+            Operation::All(Action::Switch),
             Operation::Update(Action::Switch, "usb:a:1"),
         ] {
             assert!(command(op, Mode::Background, false, None).is_err());
@@ -303,6 +302,9 @@ mod tests {
             &["watch", "arg"],
             &["on", "/dev/input/event0"],
             &["switch", "--help"],
+            &["on", "--all", "internal"],
+            &["status", "--all"],
+            &["on", "--all=true"],
             &["off", "a", "b"],
             &["status", "a\nb"],
         ] {

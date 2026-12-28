@@ -5,8 +5,9 @@ use std::collections::VecDeque;
 fn device(id: &str, mapping: Mapping) -> Keyboard {
     Keyboard {
         id: id.into(),
+        instance: id.into(),
         name: "Identical keyboards".into(),
-        configured: true,
+        configured: Some(true),
         restart_required: false,
         mapping,
         ambiguous: false,
@@ -23,7 +24,7 @@ fn only_known_live_states_render_switches() {
         device("e", Mapping::Custom),
         device("f", Mapping::Normal),
     ];
-    devices[2].configured = false;
+    devices[2].configured = Some(false);
     devices[5].ambiguous = true;
     let items = rows(&devices);
     let ticks: Vec<_> = items.iter().map(|r| r.checked).collect();
@@ -210,4 +211,224 @@ fn a_deferred_change_keeps_the_live_value_and_rejects_repeat_clicks() {
     assert!(row.detail.contains("Restart required to turn on"));
     presenter.respond(Event::Toggle("system".into())).unwrap();
     assert!(presenter.app.authorization_mut().changes.is_empty());
+}
+
+struct System(LinkingCapability);
+
+impl Backend for System {
+    fn keyboards(&self) -> io::Result<Vec<Keyboard>> {
+        unreachable!()
+    }
+
+    fn update(&self, _: &str, _: Action) -> io::Result<ApplyResult> {
+        unreachable!()
+    }
+
+    fn link_capability(&self) -> LinkingCapability {
+        self.0
+    }
+}
+
+#[derive(Default)]
+struct SessionHelper {
+    live: Vec<Keyboard>,
+    requests: Vec<(Option<String>, bool)>,
+    pending: bool,
+    denied: bool,
+}
+
+impl Authorization for SessionHelper {
+    fn delegate(&mut self, op: Operation<'_>, mode: Mode) -> io::Result<Dispatch> {
+        assert_eq!(mode, Mode::Background);
+        assert!(!self.pending);
+        self.requests.push(match op {
+            Operation::Update(Action::Set(value), id) => (Some(id.into()), value),
+            Operation::All(Action::Set(value)) => (None, value),
+            _ => panic!("only explicit desired states may be sent by the tray"),
+        });
+        self.pending = true;
+        Ok(Dispatch::Delegated)
+    }
+
+    fn verify(&mut self) -> io::Result<()> {
+        unreachable!()
+    }
+
+    fn pending(&mut self) -> io::Result<bool> {
+        if std::mem::take(&mut self.denied) {
+            self.pending = false;
+            return Err(io::Error::other("cancelled"));
+        }
+        Ok(self.pending)
+    }
+
+    fn verification(&mut self) -> io::Result<Verification> {
+        Ok(Verification::Live(self.live.clone()))
+    }
+}
+
+fn session(mode: LinkingCapability, live: Vec<Keyboard>) -> Presenter<System, SessionHelper> {
+    let helper = SessionHelper {
+        live,
+        ..Default::default()
+    };
+    let mut p = Presenter::new(Application::new(System(mode), helper));
+    p.step(Event::Open);
+    p
+}
+
+#[test]
+fn mixed_link_uses_one_batch_and_unlink_never_restores_old_values() {
+    let mut p = session(
+        LinkingCapability::Switchable,
+        vec![device("a", Mapping::Normal), device("b", Mapping::Swapped)],
+    );
+    p.step(Event::Link);
+    assert!(p.panel.choosing);
+    p.step(Event::Cancel);
+    assert!(p.panel.group.is_none());
+    p.step(Event::Link);
+    p.step(Event::Choose(true));
+    assert!(p.panel.rows.is_empty());
+    let helper = p.app.authorization_mut();
+    assert_eq!(helper.requests, [(None, true)]);
+    helper.pending = false;
+    // A successful exit does not prove both live states yet.
+    p.step(Event::Refresh);
+    let group = p.panel.group.as_ref().unwrap();
+    assert_eq!(group.checked, None);
+    assert!(group.detail.contains("1/2"));
+    assert_eq!(group.retry, Some(true));
+    p.app.authorization_mut().live[0].mapping = Mapping::Swapped;
+    p.step(Event::Refresh);
+    assert_eq!(p.panel.group.as_ref().unwrap().checked, Some(true));
+    p.step(Event::Unlink);
+    assert!(p.panel.group.is_none());
+    assert!(p.panel.rows.iter().all(|r| r.checked == Some(true)));
+    assert_eq!(p.app.authorization_mut().requests, [(None, true)]);
+}
+
+#[test]
+fn a_cancelled_link_does_not_affect_later_arrivals() {
+    let mut p = session(
+        LinkingCapability::Switchable,
+        vec![device("a", Mapping::Normal), device("b", Mapping::Swapped)],
+    );
+    p.step(Event::Link);
+    p.step(Event::Choose(false));
+    p.app.authorization_mut().denied = true;
+    p.step(Event::Refresh);
+    assert_eq!(p.panel.notice, "cancelled");
+    p.app
+        .authorization_mut()
+        .live
+        .push(device("c", Mapping::Swapped));
+    p.step(Event::Refresh);
+    assert!(p.panel.group.is_none());
+    assert_eq!(p.app.authorization_mut().requests, [(None, false)]);
+}
+
+#[test]
+fn uniform_link_tracks_attachments_without_repeating_writes_or_fighting_external_edits() {
+    let mut p = session(
+        LinkingCapability::Switchable,
+        vec![device("a", Mapping::Swapped)],
+    );
+    p.step(Event::Link);
+    assert_eq!(p.panel.group.as_ref().unwrap().checked, Some(true));
+    let helper = p.app.authorization_mut();
+    assert!(helper.requests.is_empty());
+    helper.live[0].mapping = Mapping::Normal;
+    p.step(Event::Refresh);
+    assert_eq!(p.panel.group.as_ref().unwrap().checked, Some(false));
+    assert!(p.app.authorization_mut().requests.is_empty());
+    // The ID is unchanged but the physical device reconnected between polls.
+    p.app.authorization_mut().live[0].instance = "new".into();
+    p.step(Event::Refresh);
+    p.app.authorization_mut().denied = true;
+    p.step(Event::Refresh);
+    p.step(Event::Refresh);
+    p.step(Event::Open);
+    assert_eq!(
+        p.app.authorization_mut().requests,
+        [(Some("a".into()), true)]
+    );
+    assert!(p.panel.group.is_some());
+    p.step(Event::Unlink);
+    p.app
+        .authorization_mut()
+        .live
+        .push(device("b", Mapping::Normal));
+    p.step(Event::Refresh);
+    assert_eq!(p.app.authorization_mut().requests.len(), 1);
+}
+
+#[test]
+fn empty_link_waits_for_verified_arrivals_and_supports_unlink_while_unverified() {
+    let mut p = session(LinkingCapability::Switchable, vec![]);
+    p.step(Event::Link);
+    p.step(Event::Choose(false));
+    assert_eq!(p.panel.group.as_ref().unwrap().checked, None);
+    let helper = p.app.authorization_mut();
+    helper
+        .live
+        .push(device("a", Mapping::Unknown("unreadable".into())));
+    p.step(Event::Refresh);
+    assert_eq!(p.panel.group.as_ref().unwrap().checked, None);
+    p.step(Event::Unlink);
+    assert!(!p.panel.can_link);
+    p.step(Event::Link);
+    assert!(p.panel.group.is_none() && !p.panel.choosing);
+    assert!(p.app.authorization_mut().requests.is_empty());
+}
+
+#[test]
+fn arrivals_during_a_change_wait_for_verification_and_run_one_at_a_time() {
+    let mut p = session(
+        LinkingCapability::Switchable,
+        vec![device("a", Mapping::Normal)],
+    );
+    p.step(Event::Link);
+    p.step(Event::ToggleAll);
+    p.app.authorization_mut().live.extend([
+        device("b", Mapping::Unknown("not ready".into())),
+        device("c", Mapping::Normal),
+        device("d", Mapping::Swapped),
+    ]);
+    p.step(Event::Refresh);
+    assert_eq!(p.app.authorization_mut().requests, [(None, true)]);
+    p.app.authorization_mut().pending = false;
+    p.step(Event::Refresh);
+    assert_eq!(p.app.authorization_mut().requests.len(), 2);
+    p.app.authorization_mut().live[1].mapping = Mapping::Normal;
+    p.step(Event::Refresh);
+    assert_eq!(p.app.authorization_mut().requests.len(), 2);
+    p.app.authorization_mut().pending = false;
+    p.step(Event::Refresh);
+    p.app.authorization_mut().pending = false;
+    p.step(Event::Refresh);
+    // Stale live results for already targeted devices only offer manual retry.
+    assert_eq!(
+        p.app.authorization_mut().requests,
+        [
+            (None, true),
+            (Some("c".into()), true),
+            (Some("b".into()), true)
+        ]
+    );
+    assert_eq!(p.panel.group.as_ref().unwrap().retry, Some(true));
+}
+
+#[test]
+fn fixed_link_has_one_control_and_never_exposes_a_mode_choice() {
+    let mut p = session(
+        LinkingCapability::LinkedOnly,
+        vec![device("system", Mapping::Normal)],
+    );
+    assert!(!p.panel.switchable);
+    p.step(Event::Unlink);
+    p.step(Event::Toggle("system".into()));
+    assert_eq!(p.panel.group.as_ref().unwrap().checked, Some(false));
+    p.step(Event::ToggleAll);
+    assert_eq!(p.app.authorization_mut().requests, [(None, true)]);
 }

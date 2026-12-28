@@ -1,6 +1,6 @@
 //! Slint owns the event loop, tray registration and window. The presenter
 //! decides which rows can be changed and forwards user intent to the application.
-use super::{Authorization, Backend, Event, Panel, Presenter};
+use super::{Authorization, Backend, Event, Panel, Presenter, link};
 use slint::{ComponentHandle, ModelRc, VecModel};
 use std::{cell::RefCell, io, rc::Rc};
 
@@ -25,6 +25,7 @@ slint::slint! {
         verified: bool,
         restart-required: bool,
         swapped: bool,
+        shared: bool,
     }
 
     export component KeyboardPanel inherits Window {
@@ -35,6 +36,19 @@ slint::slint! {
         in property <[DeviceRow]> devices;
         in property <string> notice;
         in property <bool> offer-verification;
+        in property <bool> switchable;
+        in property <bool> can-link;
+        in property <bool> linked;
+        in property <bool> choosing;
+        in property <bool> can-retry;
+        in property <bool> can-expand;
+        in property <bool> expanded;
+        callback link(bool);
+        callback choose(bool);
+        callback cancel();
+        callback toggle-all();
+        callback retry();
+        callback details();
         callback toggle(string);
         callback verify();
         callback quit();
@@ -43,6 +57,39 @@ slint::slint! {
             padding: 18px;
             spacing: 14px;
             Text { text: "Caps Lock ⇄ Left Ctrl"; font-size: 17px; font-weight: 600; }
+            if root.switchable : HorizontalLayout {
+                spacing: 4px;
+                Button {
+                    text: "Independent";
+                    horizontal-stretch: 1;
+                    checked: !root.linked;
+                    clicked => { root.link(false); }
+                }
+                Button {
+                    text: "Linked";
+                    horizontal-stretch: 1;
+                    checked: root.linked;
+                    enabled: root.can-link || root.linked;
+                    clicked => { root.link(true); }
+                }
+            }
+            if root.choosing : VerticalLayout {
+                spacing: 10px;
+                Text { text: "Swap keys on all keyboards?"; font-weight: 600; }
+                Text {
+                    text: "New keyboards follow while Capswap is running. Unlinking keeps the current mapping.";
+                    font-size: 12px;
+                    opacity: 0.72;
+                    wrap: word-wrap;
+                }
+                HorizontalLayout {
+                    spacing: 8px;
+                    Button { text: "Cancel"; clicked => { root.cancel(); } }
+                    Rectangle { horizontal-stretch: 1; }
+                    Button { text: "All off"; clicked => { root.choose(false); } }
+                    Button { text: "All on"; clicked => { root.choose(true); } }
+                }
+            }
             ScrollView {
                 height: min(rows.preferred-height, 300px);
                 horizontal-scrollbar-policy: always-off;
@@ -75,7 +122,11 @@ slint::slint! {
                             changed observed => { self.checked = self.observed; }
                             toggled => {
                                 self.checked = self.observed;
-                                root.toggle(device.id);
+                                if device.shared {
+                                    root.toggle-all();
+                                } else {
+                                    root.toggle(device.id);
+                                }
                             }
                         }
                     }
@@ -84,6 +135,14 @@ slint::slint! {
             }
             Rectangle { height: 1px; background: Palette.border; }
             HorizontalLayout {
+                if root.can-expand : Button {
+                    text: root.expanded ? "Hide keyboards" : "Show keyboards";
+                    clicked => { root.details(); }
+                }
+                if root.can-retry : Button {
+                    text: "Reapply to all";
+                    clicked => { root.retry(); }
+                }
                 if root.offer-verification : Button {
                     text: "Verify keyboard state…";
                     clicked => { root.verify(); }
@@ -96,18 +155,46 @@ slint::slint! {
 }
 
 fn render(window: &KeyboardPanel, panel: &Panel) {
-    let devices = panel
-        .rows
-        .iter()
-        .map(|row| DeviceRow {
-            id: row.id.as_str().into(),
-            label: row.label.as_str().into(),
-            detail: row.detail.as_str().into(),
-            verified: row.checked.is_some(),
-            restart_required: row.restart_required,
-            swapped: row.checked.unwrap_or(false),
-        })
-        .collect::<Vec<_>>();
+    let mut devices = Vec::new();
+    let group = panel.group.as_ref();
+    if let Some(group) = group {
+        devices.push(DeviceRow {
+            label: "All keyboards".into(),
+            detail: group.detail.as_str().into(),
+            verified: group.checked.is_some(),
+            swapped: group.checked.unwrap_or(false),
+            restart_required: group.restart_required,
+            shared: true,
+            ..DeviceRow::default()
+        });
+    }
+    if !panel.choosing && group.is_none_or(|g| g.expanded) {
+        for row in &panel.rows {
+            let mut label = row.label.clone();
+            if group.is_some()
+                && let Some(value) = row.checked
+            {
+                label.push_str(" · ");
+                label.push_str(link::state(value));
+            }
+            devices.push(DeviceRow {
+                id: row.id.as_str().into(),
+                label: label.into(),
+                detail: row.detail.as_str().into(),
+                verified: group.is_none() && row.checked.is_some(),
+                restart_required: row.restart_required,
+                swapped: row.checked.unwrap_or(false),
+                shared: false,
+            });
+        }
+    }
+    window.set_switchable(panel.switchable);
+    window.set_can_link(panel.can_link);
+    window.set_linked(group.is_some());
+    window.set_choosing(panel.choosing);
+    window.set_can_retry(group.is_some_and(|g| g.retry.is_some()));
+    window.set_can_expand(group.is_some_and(|g| g.show_details_button));
+    window.set_expanded(group.is_some_and(|g| g.expanded));
     window.set_devices(ModelRc::new(VecModel::from(devices)));
     window.set_notice(panel.notice.as_str().into());
     window.set_offer_verification(panel.offer_verification);
@@ -139,6 +226,30 @@ pub(super) fn run(
     tray.on_refresh({
         let dispatch = dispatch.clone();
         move || dispatch(Event::Refresh)
+    });
+    window.on_link({
+        let dispatch = dispatch.clone();
+        move |link| dispatch(if link { Event::Link } else { Event::Unlink })
+    });
+    window.on_choose({
+        let dispatch = dispatch.clone();
+        move |value| dispatch(Event::Choose(value))
+    });
+    window.on_cancel({
+        let dispatch = dispatch.clone();
+        move || dispatch(Event::Cancel)
+    });
+    window.on_toggle_all({
+        let dispatch = dispatch.clone();
+        move || dispatch(Event::ToggleAll)
+    });
+    window.on_retry({
+        let dispatch = dispatch.clone();
+        move || dispatch(Event::Retry)
+    });
+    window.on_details({
+        let dispatch = dispatch.clone();
+        move || dispatch(Event::Details)
     });
     window.on_verify({
         let dispatch = dispatch.clone();

@@ -37,8 +37,11 @@ fn reject_malformed_invocations_before_backend_access() {
     for args in [
         &["set", "wrong"][..],
         &["switch", "kbd", "extra"],
-        &["off", "--all"],
+        &["off", "--all", "internal"],
+        &["off", "--invalid"],
+        &["status", "--all"],
         &["__apply"],
+        &["__apply", "event7"],
         &["access", "grant"],
         &["access", "grant", ""],
         &["access", "grant", "--all"],

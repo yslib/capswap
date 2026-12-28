@@ -7,16 +7,26 @@ The entry point selects `platform::Native` at compile time. Runtime target selec
 | Interface | Responsibilities |
 | --- | --- |
 | `Platform` | Assemble a backend and an authorization provider, handle private and administrative commands, supply platform help, and prepare the tray host. |
-| `Backend` | Discover keyboards, resolve platform aliases, read live and saved state, apply and persist changes, and report conflicts. |
+| `Backend` | Discover keyboards, resolve platform aliases, report linking capabilities, read live and native settings, apply changes and report conflicts. |
 | `Authorization` | Decide whether an operation runs locally or is delegated. Track pending changes and optional privileged reads without blocking the tray. |
 
 The CLI parses public commands and formats responses. The tray presenter converts snapshots into rows and resolves clicks by device ID. Slint owns the icon, timer, window and event loop. Closing the panel keeps the icon alive. Only a tray invocation runs the platform's tray preparation hook. On Linux this waits for the session bus watcher at login, then Slint handles subsequent re-registration.
 
 ## Request flow
 
-Both frontends submit a typed `Operation`. CLI calls wait for a result. A tray click submits the explicit desired state for one verified device and returns to the event loop. When authorization delegates a request, the application never repeats it locally. An explicit CLI switch resolves its target under the backend's settings lock. A pending write hides the switches until a fresh reading arrives.
+Both frontends submit a typed `Operation`. A CLI command waits for a response. A tray click requests an explicit value for one verified keyboard or the group and returns to the event loop. A pending write hides the switches until another reading arrives. Delegated operations never run a second time locally.
 
-A platform can consume a private command or return a validated `Entry::Restricted` for local execution. The latter can only carry a list or update operation. It bypasses delegation and cannot reach public command parsing, account administration or a tray launch. Linux owns the `internal` alias, udev replay, polkit helper and local grant commands.
+Only an explicit `--all` or a group action produces `Operation::All`. An omitted ID still requires exactly one keyboard. The backend resolves the selection and the target of a toggle under one lock. Toggling a group requires the same live value on every keyboard. A batch uses one authorization.
+
+A platform can consume a private command or return a validated `Entry::Restricted` for local execution. The latter can only carry a list or update operation. It bypasses delegation and cannot reach public command parsing, account administration or a tray launch. Linux owns the `internal` alias, udev rule generation, polkit helper and local grant commands.
+
+## Session linking
+
+`Backend::link_capability` defaults to `IndependentOnly`. Linux offers `Switchable`. A system-wide backend can return `LinkedOnly` and implement `update_all` with a single system operation. The tray then shows a group switch without a mode selector.
+
+The tray owns the link target and the set of observed attachments. They live only in the presenter. Linking adopts a unanimous live value without writing. For differing values the user chooses a target or cancels. An explicit target becomes active after the batch succeeds. Unlinking discards the session without touching the devices. A separate CLI process can change the mappings but has no access to this session.
+
+While linked, a new verified attachment that disagrees with the target gets one update attempt. A transient instance token distinguishes reconnections between polls. The tray keeps polling with the panel closed. External changes and failed writes stay visible for manual reconciliation. There is no automatic retry loop. Only unanimous live readings determine the group switch position.
 
 ## Adding a platform
 
@@ -34,28 +44,30 @@ The package owns the system action. Local administrators opt in to passwordless 
 - `/etc/polkit-1/rules.d/49-capswap.rules` grants that action for the exact helper path, root target, named account and active local session. Any program running as that user in that session can request these operations.
 - `/etc/capswap/access` contains the UID and installed path. It tells the tray and CLI when to request a live read through the installed helper. The hint itself confers no authority. Both frontends reject symlinks, non-root owners and writable paths outside root's control. A checkout build can also use the installed helper.
 
-The grant command checks the account, packaged policy, protected executable and directory ownership. It serializes local changes with the settings lock. Each file is written by atomic replacement. If publishing the rule fails, it attempts to restore the previous hint. Revocation removes the matching rule first. Polkit authorizes a watch at launch. Quit the tray to stop a previously authorized reader. If a watch fails the tray returns to local readings. Opening the panel retries an installed grant once. Background updates never repeat authorization prompts.
+The grant command checks the account, packaged policy, protected executable and directory ownership. It serializes grant changes by locking the access directory. Each file is written by atomic replacement. If publishing the rule fails, it attempts to restore the previous hint. Revocation removes the matching rule first. Polkit authorizes a watch at launch. Quit the tray to stop a previously authorized reader. If a watch fails the tray returns to local readings. Opening the panel retries an installed grant once. Background updates never repeat authorization prompts.
 
 ## Packaging
 
-`cargo xtask` is a separate workspace member. It shares the package version with the application and has no runtime role. The default Cargo build still selects only capswap. The Linux staging step builds one locked release binary and prepares a new `usr/` tree. The launcher, udev rule and polkit action all invoke that same executable. Only a tray invocation initializes the GUI. Absolute paths in the launcher, policy and udev rule always refer to the installed system. No user settings or authorization rules go into the package.
+`cargo xtask` is a separate workspace member. It shares the package version with the application and has no runtime role. The default Cargo build still selects only capswap. The Linux staging step builds one locked release binary and prepares a new `usr/` tree. The launcher and polkit action both invoke that executable. Only a tray invocation initializes the GUI. Absolute paths refer to the installed system. The package contains neither local authorization grants nor udev rules.
 
 The lockfile lets Slint and Swash share one version each of `skrifa` and `read-fonts`. Check for duplicates with `cargo tree --locked -d` after dependency updates. The Arch adapter passes `-Wl,-z,pack-relative-relocs` through `cargo rustc` only when linking the application. This keeps the glibc 2.36 requirement for packed relative relocations local to Arch packaging.
 
-The Arch adapter computes a checksum over the staged tar archive and renders a local PKGBUILD in a private build directory. It invokes makepkg without installation flags and publishes the completed package under `target/dist`. The recipe uses the local payload and is intended for building from this checkout, not direct publication to the AUR. Arch's systemd hook reloads rules in `/usr/lib/udev/rules.d`. New Linux packagers can reuse staging. Other OS formats can add their own adapters at the format dispatcher without changing the keyboard backend.
+The Arch adapter computes a checksum over the staged tar archive and renders a local PKGBUILD in a private build directory. It invokes makepkg without installation flags and publishes the completed package under `target/dist`. The recipe uses the local payload and is intended for building from this checkout, not direct publication to the AUR. New Linux packagers can reuse staging. Other OS formats can add their own adapters at the format dispatcher without changing the keyboard backend.
 
 ## Identity and state
 
-Discovery groups the current sysfs nodes by physical parent before assigning preferences. Each open checks the event node's character device number and current sysfs instance, because Linux can reuse an event number. An ID identifies a preference slot. It is never passed to the filesystem as a path.
+Discovery groups sysfs nodes by physical parent. Each open checks the character device number and current sysfs instance because Linux can reuse an event number. The CLI ID selects a connected device. It is never used as a filesystem path.
 
-The renderer treats saved state and the current keymap separately. Only the latter drives switches. Read errors preserve the failing node and system error through the status pipe. Inconsistent or inaccessible maps have distinct labels. A click carries the selected ID and an explicit target. The privileged command resolves that ID again.
+An enabled keyboard has one generated `/etc/udev/rules.d/90-capswap-<fingerprint>.rules`. The fingerprint selects the filename. The contents match actual device properties, validated against sysfs and the udev database. USB uses the model, controller, root hub revision, port chain and interfaces. Serial changes leave the same slot usable. Receiver children and Bluetooth devices also require a usable unique ID. AT keyboards use the physical path and translation type. Ambiguous slots cannot be modified.
+
+SAVED reports the result of comparing the expected native rule to the installed file. A missing file means off. An unreadable or differing file means unknown. There is no separate list of enabled keyboards. Only live evdev readings drive switches. Errors preserve the failing node and system error through the status pipe.
 
 ## Commit path
 
-1. Lock the settings directory across CLI, tray writes and hotplug replay.
-2. Resolve a single keyboard, then open and preflight the applicable interfaces. Reject third-party assignments, ambiguous IDs and changes while a target key is held.
-3. Apply both keycodes to each interface and verify the result. Keep the original codes for rollback. Linux provides one ioctl per key, so a transaction cannot be atomic across devices.
-4. Persist the enabled set through a synced staging file and rename. A failed write, verification or pre-rename save triggers best-effort rollback. An unplug, power loss or forced termination can interrupt recovery.
-5. At hotplug, udev runs the same binary only for the arriving node. Replay sets a target idempotently and never toggles a sibling interface.
+1. Lock the udev rules directory, enumerate the current devices and resolve one or all targets. Prepare the entire rule change set. Refuse unrecognized files or unsafe selectors.
+2. Open every selected interface and read both original keycodes. Reject custom assignments and changes to held keys.
+3. Apply both keycodes where needed and verify every interface. Record each successful write in memory so even a half-completed swap can be undone.
+4. Publish each changed rule by synced replacement or removal. Sync the directory and reload udev once. On failure, attempt to restore the files, reload and undo the live writes. An unplug, power loss or forced termination can interrupt recovery. Linux has no multi-keyboard atomic operation.
+5. On later device addition, udev matches the keyboard, sets both `KEYBOARD_KEY_*` properties and calls its own `keyboard` builtin on a separate rule line. This works during normal boot and hotplug without starting capswap. The immediate change does not need a synthetic device event.
 
 The mapping code does not consume input events, grab devices or inject keystrokes. The key-state ioctl only checks whether the two keys are currently held.

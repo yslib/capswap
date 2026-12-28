@@ -49,12 +49,7 @@ fn check() -> io::Result<()> {
         "-D",
         "warnings",
     ]))?;
-    run(cargo().args(["test", "--locked", "--workspace"]))?;
-    #[cfg(target_os = "linux")]
-    run(Command::new("udevadm")
-        .current_dir(root())
-        .args(["verify", "packaging/linux/90-capswap.rules"]))?;
-    Ok(())
+    run(cargo().args(["test", "--locked", "--workspace"]))
 }
 
 fn package(format: &str) -> io::Result<()> {

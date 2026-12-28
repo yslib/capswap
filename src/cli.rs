@@ -10,8 +10,10 @@ capswap — swap Caps Lock and Left Ctrl per keyboard
   capswap list                List IDs, configured state and live keymaps
   capswap status [ID]         Show one keyboard (or all when ID is omitted)
   capswap on|off|switch [ID]  Set or toggle a keyboard
+  capswap on|off|switch --all Apply once to all connected keyboards
 
-Omitting ID for a change is only allowed with one connected keyboard.";
+Omitting ID requires one connected keyboard. A collective switch needs
+one consistent live state. Otherwise use on --all or off --all.";
 
 pub(crate) fn help(platform_help: &str, out: &mut impl Write) -> io::Result<()> {
     writeln!(out, "{HELP}")?;
@@ -58,7 +60,7 @@ fn print_row(out: &mut impl Write, keyboard: &Keyboard) -> io::Result<()> {
         out,
         "{}\t{}\t{}\t{}",
         keyboard.id,
-        state(keyboard.configured),
+        keyboard.configured.map(state).unwrap_or("unknown"),
         keyboard.mapping.label(),
         keyboard.name,
     )?;
@@ -106,10 +108,15 @@ mod tests {
             parse(&parse_args(&["off"])).unwrap(),
             Command::Operation(Operation::Update(Action::Set(false), ""))
         );
+        assert_eq!(
+            parse(&parse_args(&["on", "--all"])).unwrap(),
+            Command::Operation(Operation::All(Action::Set(true)))
+        );
         for invalid in [
             &["off", ""][..],
             &["list", "x"],
-            &["on", "--all"],
+            &["status", "--all"],
+            &["on", "--all", "internal"],
             &["on", "x", "y"],
             &["tray", "x"],
             &["help", "x"],
@@ -133,9 +140,10 @@ mod tests {
     fn restart_required_does_not_change_the_live_column() {
         let device = Keyboard {
             id: "global".into(),
+            instance: "global".into(),
             name: "All keyboards".into(),
             mapping: Mapping::Normal,
-            configured: true,
+            configured: Some(true),
             ambiguous: false,
             restart_required: true,
         };

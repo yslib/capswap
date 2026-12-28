@@ -1,8 +1,8 @@
 //! Operations shared by both frontends. Only an authorized local execution
 //! reaches the backend. In particular, a delegated switch is never replayed.
 use crate::model::{
-    ApplyResult, Authorization, Backend, Dispatch, Keyboard, Mapping, Mode, Operation,
-    Verification, select,
+    ApplyResult, Authorization, Backend, Dispatch, Keyboard, LinkingCapability, Mapping, Mode,
+    Operation, Verification, select,
 };
 use std::io;
 
@@ -57,7 +57,12 @@ impl<B: Backend, A: Authorization> Application<B, A> {
                 Ok(Response::Listed(devices))
             }
             Operation::Update(action, id) => self.backend.update(id, action).map(Response::Updated),
+            Operation::All(action) => self.backend.update_all(action).map(Response::Updated),
         }
+    }
+
+    pub fn link_capability(&self) -> LinkingCapability {
+        self.backend.link_capability()
     }
 
     pub fn warning(&self) -> Option<&'static str> {
@@ -114,8 +119,9 @@ mod tests {
             Ok(["first", "second"]
                 .map(|id| Keyboard {
                     id: id.into(),
+                    instance: id.into(),
                     name: "Keyboard".into(),
-                    configured: false,
+                    configured: Some(false),
                     mapping: Mapping::Normal,
                     ambiguous: false,
                     restart_required: false,

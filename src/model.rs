@@ -29,8 +29,11 @@ impl Mapping {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Keyboard {
     pub id: String,
+    /// Identifies this attachment, even if its preference ID is reused.
+    pub instance: String,
     pub name: String,
-    pub configured: bool,
+    /// An optional system setting. Never infer a live value from this field.
+    pub configured: Option<bool>,
     pub mapping: Mapping,
     pub ambiguous: bool,
     /// Only the backend knows whether a saved change is awaiting a reboot.
@@ -58,32 +61,59 @@ pub(crate) enum Action {
 pub(crate) enum Operation<'a> {
     List(Option<&'a str>),
     Update(Action, &'a str),
+    /// A one-shot change to all connected keyboards. Does not link processes.
+    All(Action),
 }
 
 impl<'a> Operation<'a> {
     pub fn parse(args: &'a [String]) -> Option<Self> {
         let command = args.first()?.as_str();
         let selector = args.get(1).map(String::as_str);
-        if args.len() > 2 || selector.is_some_and(|s| s.is_empty() || s.starts_with('-')) {
+        if args.len() > 2 {
             return None;
         }
+        let valid = |s: &str| !s.is_empty() && !s.starts_with('-');
         match (command, selector) {
-            ("list", None) | ("status", _) => Some(Self::List(selector)),
+            ("list", None) | ("status", None) => Some(Self::List(None)),
+            ("status", Some(id)) if valid(id) => Some(Self::List(Some(id))),
             ("on" | "off" | "switch", _) => {
                 let action = match command {
                     "switch" => Action::Switch,
                     _ => Action::Set(command == "on"),
                 };
-                Some(Self::Update(action, selector.unwrap_or_default()))
+                match selector {
+                    Some("--all") => Some(Self::All(action)),
+                    Some(id) if !valid(id) => None,
+                    _ => Some(Self::Update(action, selector.unwrap_or_default())),
+                }
             }
             _ => None,
         }
     }
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[allow(dead_code, reason = "available modes depend on the platform backend")]
+pub(crate) enum LinkingCapability {
+    IndependentOnly,
+    LinkedOnly,
+    Switchable,
+}
+
 pub(crate) trait Backend {
     fn keyboards(&self) -> io::Result<Vec<Keyboard>>;
     fn update(&self, id: &str, action: Action) -> io::Result<ApplyResult>;
+
+    fn link_capability(&self) -> LinkingCapability {
+        LinkingCapability::IndependentOnly
+    }
+
+    fn update_all(&self, _action: Action) -> io::Result<ApplyResult> {
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "batch updates are not available",
+        ))
+    }
 
     /// Platform-specific aliases are in addition to exact device IDs.
     fn matches(&self, id: &str, selector: &str) -> bool {

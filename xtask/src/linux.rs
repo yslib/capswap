@@ -59,11 +59,6 @@ fn populate(dest: &Path, binary: &Path) -> io::Result<()> {
         0o644,
     )?;
     install(
-        &data.join("90-capswap.rules"),
-        "lib/udev/rules.d/90-capswap.rules",
-        0o644,
-    )?;
-    install(
         &data.join("io.github.yslib.capswap.policy"),
         "share/polkit-1/actions/io.github.yslib.capswap.policy",
         0o644,
@@ -119,8 +114,8 @@ mod tests {
         let desktop = fs::read_to_string(usr.join("share/applications/capswap.desktop")).unwrap();
         assert!(desktop.contains("Exec=/usr/bin/capswap tray"));
         assert!(desktop.contains("Icon=capswap"));
-        let udev = fs::read_to_string(usr.join("lib/udev/rules.d/90-capswap.rules")).unwrap();
-        assert!(udev.contains("/usr/bin/capswap __apply %k"));
+        // All mapping rules are machine-specific and managed at runtime.
+        assert!(!usr.join("lib/udev").exists());
         let xml =
             fs::read_to_string(usr.join("share/polkit-1/actions/io.github.yslib.capswap.policy"))
                 .unwrap();
