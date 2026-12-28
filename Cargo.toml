@@ -16,7 +16,7 @@ libc = "0.2.191"
 libloading = { version = "0.8.9", optional = true }
 
 [profile.release]
-opt-level = "s"
+opt-level = "z"
 lto = true
 codegen-units = 1
 strip = "symbols"
