@@ -7,11 +7,11 @@ use std::path::Path;
 
 pub const TARGET: &str = env!("HOST_TARGET");
 
-pub fn stage(dest: &Path) -> io::Result<()> {
+pub fn stage(dest: &Path, rustc_args: &[&str]) -> io::Result<()> {
     let target = root().join("target/capswap");
     run(cargo()
         .args([
-            "build",
+            "rustc",
             "--locked",
             "--release",
             "--bin",
@@ -20,7 +20,9 @@ pub fn stage(dest: &Path) -> io::Result<()> {
             TARGET,
             "--target-dir",
         ])
-        .arg(&target))?;
+        .arg(&target)
+        .arg("--")
+        .args(rustc_args))?;
     let binary = target.join(TARGET).join("release/capswap");
     populate(dest, &binary)?;
     println!("Staged {}", dest.display());

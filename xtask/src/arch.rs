@@ -21,7 +21,11 @@ pub fn package() -> io::Result<()> {
 }
 
 fn build(work: &Path, dist: &Path) -> io::Result<()> {
-    linux::stage(&work.join("stage"))?;
+    // Arch ships a loader with DT_RELR support. Keep generic builds portable.
+    linux::stage(
+        &work.join("stage"),
+        &["-Clink-arg=-Wl,-z,pack-relative-relocs"],
+    )?;
     run(Command::new("bsdtar").current_dir(work).args([
         "-cf",
         "payload.tar",

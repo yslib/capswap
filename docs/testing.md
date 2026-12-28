@@ -16,7 +16,8 @@ Build as a normal user with `cargo xtask package`. Use the exact artifact path f
 
 1. Run `pacman -Qip FILE` and `bsdtar -tvf FILE`. Expect one root-owned executable at `usr/bin/capswap`, the two licenses, udev rule, polkit action, desktop file and icon. The package should contain no `etc/`, local usernames, authorization grants or install script.
 2. Check that desktop, policy and udev paths match `/usr/bin/capswap` and have no build paths. Verify the action requires `__manage` as its first argument. Check the package conflicts with the retired `capswap-cli` package.
-3. For an upgrade test, save the output of `capswap status` and check it again after installing a rebuilt package with pacman and restarting the tray. Previously enabled mappings and an explicit local grant should remain.
+3. Extract `usr/bin/capswap` from the package into a temporary directory. Check the extracted file with `readelf -d usr/bin/capswap` for `RELR`, `RELRSZ` and `RELRENT`. Run `usr/bin/capswap --version` there. Compare its byte size with the generic staged binary from the same toolchain.
+4. For an upgrade test, save the output of `capswap status` and check it again after installing a rebuilt package with pacman and restarting the tray. Previously enabled mappings and an explicit local grant should remain.
 
 ## Check authorization without changing mappings
 

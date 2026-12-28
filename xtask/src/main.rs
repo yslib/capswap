@@ -86,7 +86,7 @@ fn dispatch(args: &[&str]) -> io::Result<()> {
         }
         ["check"] => check(),
         #[cfg(target_os = "linux")]
-        ["stage", "--destdir", dir] if !dir.is_empty() => linux::stage(Path::new(dir)),
+        ["stage", "--destdir", dir] if !dir.is_empty() => linux::stage(Path::new(dir), &[]),
         ["package", "--format", format] => package(format),
         ["package"] => package(match std::env::consts::OS {
             "windows" => "exe",
