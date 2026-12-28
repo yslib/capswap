@@ -1,20 +1,34 @@
 # Architecture
 
-## Extension points
+## Runtime boundaries
 
-- `model` defines the keyboard snapshot, mapping states, actions and backend contract.
-- `cli` handles argument validation and tab-separated output. The executable selects a platform and routes private udev and polkit invocations before starting any UI.
-- `tray::Presenter` derives a panel from observed snapshots. It resolves switch events by keyboard ID against the last displayed snapshot. Only verified normal and swapped states allow changes. A pending operation hides switches until a fresh reading arrives.
-- `tray::slint_view` owns the shared Slint `SystemTrayIcon`, window, timer and switches. A tray activation refreshes the data before showing the window. Closing the window keeps the icon alive. **Quit** ends the event loop. The UI never opens a device or starts a privileged process directly.
-- `platform::linux::tray` waits for the session bus watcher at login. It subscribes before checking current ownership to avoid missing a startup event. Slint handles subsequent re-registration. No other platform needs the Linux D-Bus setup.
-- `Authorization` separates permission requests from the presenter. The Linux implementation launches a fresh process for a change. A separate optional read-only child publishes live device snapshots to the tray through a pipe. It has no command channel.
-- `platform::linux` implements `Backend`. Future Windows and macOS backends can expose a single machine-wide keyboard. Unsupported platforms currently return an explicit error.
+The entry point selects `platform::Native` at compile time. Runtime target selection lives in `src/platform/mod.rs`. Both frontends share `app::Application` and the contracts in `model`. There is no runtime backend registry.
+
+| Interface | Responsibilities |
+| --- | --- |
+| `Platform` | Assemble a backend and an authorization provider, handle private and administrative commands, supply platform help, and prepare the tray host. |
+| `Backend` | Discover keyboards, resolve platform aliases, read live and saved state, apply and persist changes, and report conflicts. |
+| `Authorization` | Decide whether an operation runs locally or is delegated. Track pending changes and optional privileged reads without blocking the tray. |
+
+The CLI parses public commands and formats responses. The tray presenter converts snapshots into rows and resolves clicks by device ID. Slint owns the icon, timer, window and event loop. Closing the panel keeps the icon alive. Only a tray invocation runs the platform's tray preparation hook. On Linux this waits for the session bus watcher at login, then Slint handles subsequent re-registration.
+
+## Request flow
+
+Both frontends submit a typed `Operation`. CLI calls wait for a result. A tray click submits the explicit desired state for one verified device and returns to the event loop. When authorization delegates a request, the application never repeats it locally. An explicit CLI switch resolves its target under the backend's settings lock. A pending write hides the switches until a fresh reading arrives.
+
+A platform can consume a private command or return a validated `Entry::Restricted` for local execution. The latter can only carry a list or update operation. It bypasses delegation and cannot reach public command parsing, account administration or a tray launch. Linux owns the `internal` alias, udev replay, polkit helper and local grant commands.
+
+## Adding a platform
+
+Implement `Platform` with the appropriate `Backend` and `Authorization` types and select it in `src/platform/mod.rs`. A machine-wide mapping can use one logical keyboard. Windows and macOS currently share a placeholder that reports an unsupported backend.
+
+Return `ApplyResult::RestartRequired` for a deferred change. Subsequent snapshots must set `restart_required` while that change is pending. Keep the saved target and observed mapping separate. The CLI reports both values, and the tray disables the switch while showing the observed position and the target after restart. A mismatch alone does not establish a pending restart. Linux verifies changes immediately and never sets this flag.
 
 ## Linux authorization
 
 Both frontends use `platform::linux::access` to run `/usr/bin/pkexec <helper-path> __manage …`. The helper checks effective UID 0, accepts only live queries, a read-only watch and `on`, `off` or `switch`. It validates selectors and lets the backend resolve IDs against newly enumerated devices. It cannot launch the GUI, run a program, replay a udev event or accept a device path. A root CLI call runs directly. A denied write is never retried.
 
-The package owns the system action. Local administrators opt in to passwordless access for one account with `sudo capswap access grant USER`. The entry point handles grant and revoke directly. They require root and are excluded from the restricted helper's allowlist.
+The package owns the system action. Local administrators opt in to passwordless access for one account with `sudo capswap access grant USER`. The Linux platform handles grant and revoke before public command parsing. They require root and are excluded from the restricted helper's allowlist.
 
 - `/usr/share/polkit-1/actions/io.github.yslib.capswap.policy` binds the action to `/usr/bin/capswap` and the exact first argument `__manage`. The default for active local sessions is administrator authentication. Inactive and remote sessions are denied by default.
 - `/etc/polkit-1/rules.d/49-capswap.rules` grants that action for the exact helper path, root target, named account and active local session. Any program running as that user in that session can request these operations.

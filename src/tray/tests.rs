@@ -1,5 +1,5 @@
 use super::*;
-use crate::model::Action;
+use crate::model::{ApplyResult, Dispatch, Verification};
 use std::collections::VecDeque;
 
 fn device(id: &str, mapping: Mapping) -> Keyboard {
@@ -7,6 +7,7 @@ fn device(id: &str, mapping: Mapping) -> Keyboard {
         id: id.into(),
         name: "Identical keyboards".into(),
         configured: true,
+        restart_required: false,
         mapping,
         ambiguous: false,
     }
@@ -40,7 +41,7 @@ impl Backend for Local {
             Mapping::Unknown("Permission denied".into()),
         )])
     }
-    fn update(&self, _: &str, _: Action) -> io::Result<bool> {
+    fn update(&self, _: &str, _: Action) -> io::Result<ApplyResult> {
         panic!("a view cannot write to the kernel")
     }
 }
@@ -53,7 +54,11 @@ struct Helper {
 }
 
 impl Authorization for Helper {
-    fn start(&mut self, id: &str, enabled: bool) -> io::Result<()> {
+    fn delegate(&mut self, op: Operation<'_>, mode: Mode) -> io::Result<Dispatch> {
+        assert_eq!(mode, Mode::Background);
+        let Operation::Update(Action::Set(enabled), id) = op else {
+            panic!("expected an explicit desired state");
+        };
         self.changes.push((id.to_owned(), enabled));
         Err(io::Error::other("cancelled"))
     }
@@ -76,9 +81,9 @@ impl Authorization for Helper {
 #[test]
 fn verify_then_cancel_write_then_hotplug_and_external_change() {
     let both = vec![device("a", Mapping::Swapped), device("b", Mapping::Normal)];
-    let mut presenter = Presenter {
-        system: Local,
-        authorization: Helper {
+    let mut presenter = Presenter::new(Application::new(
+        Local,
+        Helper {
             snapshots: VecDeque::from([
                 Verification::Waiting,
                 Verification::Live(both.clone()),
@@ -87,35 +92,35 @@ fn verify_then_cancel_write_then_hotplug_and_external_change() {
             ]),
             ..Helper::default()
         },
-    };
-    let mut state = Session::default();
-    presenter.step(&mut state, Event::Open);
-    assert!(state.panel.offer_verification);
-    assert_eq!(state.panel.rows[0].checked, None);
-    presenter.step(&mut state, Event::Verify);
-    assert!(state.panel.rows.is_empty());
-    presenter.step(&mut state, Event::Refresh);
-    assert_eq!(state.panel.rows[1].checked, Some(false));
-    presenter.step(&mut state, Event::Toggle("b".into()));
-    assert_eq!(state.panel.notice, "cancelled");
-    assert_eq!(state.panel.rows[1].checked, Some(false));
-    presenter.step(&mut state, Event::Refresh);
-    assert_eq!(state.panel.rows.len(), 1);
-    assert_eq!(state.panel.rows[0].id, "b");
-    assert_eq!(state.panel.rows[0].checked, Some(true));
+    ));
+    presenter.step(Event::Open);
+    assert!(presenter.panel.offer_verification);
+    assert_eq!(presenter.panel.rows[0].checked, None);
+    presenter.step(Event::Verify);
+    assert!(presenter.panel.rows.is_empty());
+    presenter.step(Event::Refresh);
+    assert_eq!(presenter.panel.rows[1].checked, Some(false));
+    presenter.step(Event::Toggle("b".into()));
+    assert_eq!(presenter.panel.notice, "cancelled");
+    assert_eq!(presenter.panel.rows[1].checked, Some(false));
+    presenter.step(Event::Refresh);
+    assert_eq!(presenter.panel.rows.len(), 1);
+    assert_eq!(presenter.panel.rows[0].id, "b");
+    assert_eq!(presenter.panel.rows[0].checked, Some(true));
     // A delayed event from the removed keyboard must not target its replacement.
-    presenter
-        .respond(&state.panel, Event::Toggle("a".into()))
-        .unwrap();
-    assert_eq!(presenter.authorization.changes, [("b".to_owned(), true)]);
+    presenter.respond(Event::Toggle("a".into())).unwrap();
+    assert_eq!(
+        presenter.app.authorization_mut().changes,
+        [("b".to_owned(), true)]
+    );
 }
 
 #[test]
 fn unreadable_interface_cannot_toggle_and_recovers_on_live_read() {
     let reason = "/dev/input/event7 · EVIOCGKEYCODE 0x70039 · Invalid argument";
-    let mut presenter = Presenter {
-        system: Local,
-        authorization: Helper {
+    let mut presenter = Presenter::new(Application::new(
+        Local,
+        Helper {
             requested: true,
             snapshots: VecDeque::from([
                 Verification::Live(vec![device("a", Mapping::Unknown(reason.into()))]),
@@ -123,46 +128,17 @@ fn unreadable_interface_cannot_toggle_and_recovers_on_live_read() {
             ]),
             ..Helper::default()
         },
-    };
-    let failed = presenter.refresh().unwrap();
+    ));
+    presenter.step(Event::Open);
+    let failed = &presenter.panel;
     assert_eq!(failed.rows[0].detail, reason);
     assert_eq!(failed.rows[0].checked, None);
     assert!(!failed.offer_verification);
-    presenter
-        .respond(&failed, Event::Toggle("a".into()))
-        .unwrap();
-    assert!(presenter.authorization.changes.is_empty());
+    presenter.respond(Event::Toggle("a".into())).unwrap();
+    assert!(presenter.app.authorization_mut().changes.is_empty());
     let recovered = presenter.refresh().unwrap();
     assert_eq!(recovered.rows[0].checked, Some(false));
     assert_eq!(recovered.rows[0].detail, "differs from saved");
-}
-
-#[cfg(target_os = "linux")]
-#[test]
-fn live_thinkpad_and_hhkb_snapshot_overrides_local_permission_errors() {
-    // Use an anonymized USB route. Exercise both the original installed
-    // helper and the newer wire format that can carry driver diagnostics.
-    for suffix in ["", "|"] {
-        let rows = format!(
-            "i8042:serio0 off false false AT Translated Set 2 keyboard{suffix}\t\
-             usb:04fe:0021:port:0000000000000000:3:2 off false false PFU Limited HHKB-Hybrid{suffix}"
-        );
-        let mut presenter = Presenter {
-            system: Local,
-            authorization: crate::platform::Prompt::with_live_snapshot(&rows),
-        };
-        presenter.respond(&Panel::default(), Event::Open).unwrap();
-        let panel = presenter.refresh().unwrap();
-        assert!(!panel.offer_verification);
-        assert_eq!(panel.rows.len(), 2);
-        assert_ne!(panel.rows[0].id, panel.rows[1].id);
-        assert_eq!(panel.rows[0].label, "AT Translated Set 2 keyboard");
-        assert_eq!(panel.rows[1].label, "PFU Limited HHKB-Hybrid");
-        for row in panel.rows {
-            assert_eq!(row.checked, Some(false));
-            assert!(row.detail.is_empty());
-        }
-    }
 }
 
 #[test]
@@ -174,11 +150,12 @@ fn toggle_waits_for_readback_and_does_not_reuse_a_disappearing_row() {
         requests: usize,
     }
     impl Authorization for Delayed {
-        fn start(&mut self, id: &str, target: bool) -> io::Result<()> {
-            assert_eq!((id, target), ("internal", true));
+        fn delegate(&mut self, op: Operation<'_>, mode: Mode) -> io::Result<Dispatch> {
+            assert_eq!(mode, Mode::Background);
+            assert_eq!(op, Operation::Update(Action::Set(true), "internal"));
             self.requests += 1;
             self.pending = true;
-            Ok(())
+            Ok(Dispatch::Delegated)
         }
         fn pending(&mut self) -> io::Result<bool> {
             Ok(self.pending)
@@ -198,24 +175,39 @@ fn toggle_waits_for_readback_and_does_not_reuse_a_disappearing_row() {
             ]))
         }
     }
-    let mut presenter = Presenter {
-        system: Local,
-        authorization: Delayed::default(),
-    };
-    let mut state = Session::default();
-    assert!(presenter.step(&mut state, Event::Open));
-    assert_eq!(state.panel.rows[0].checked, Some(false));
-    assert!(presenter.step(&mut state, Event::Toggle("internal".into())));
-    assert!(state.panel.rows.is_empty());
+    let mut presenter = Presenter::new(Application::new(Local, Delayed::default()));
+    assert!(presenter.step(Event::Open));
+    assert_eq!(presenter.panel.rows[0].checked, Some(false));
+    assert!(presenter.step(Event::Toggle("internal".into())));
+    assert!(presenter.panel.rows.is_empty());
     // Ignore an extra click while no verified row is displayed.
-    assert!(!presenter.step(&mut state, Event::Toggle("internal".into())));
-    assert_eq!(presenter.authorization.requests, 1);
-    presenter.authorization.pending = false;
-    assert!(presenter.step(&mut state, Event::Refresh));
-    assert_eq!(state.panel.rows[0].checked, Some(false));
-    presenter.authorization.swapped = true;
-    assert!(presenter.step(&mut state, Event::Refresh));
-    assert_eq!(state.panel.rows[0].checked, Some(true));
-    assert_eq!(state.panel.rows[1].checked, Some(false));
-    assert!(!presenter.step(&mut state, Event::Refresh));
+    assert!(!presenter.step(Event::Toggle("internal".into())));
+    assert_eq!(presenter.app.authorization_mut().requests, 1);
+    presenter.app.authorization_mut().pending = false;
+    assert!(presenter.step(Event::Refresh));
+    assert_eq!(presenter.panel.rows[0].checked, Some(false));
+    presenter.app.authorization_mut().swapped = true;
+    assert!(presenter.step(Event::Refresh));
+    assert_eq!(presenter.panel.rows[0].checked, Some(true));
+    assert_eq!(presenter.panel.rows[1].checked, Some(false));
+    assert!(!presenter.step(Event::Refresh));
+}
+
+#[test]
+fn a_deferred_change_keeps_the_live_value_and_rejects_repeat_clicks() {
+    let mut keyboard = device("system", Mapping::Normal);
+    keyboard.restart_required = true;
+    let helper = Helper {
+        requested: true,
+        snapshots: VecDeque::from([Verification::Live(vec![keyboard])]),
+        ..Helper::default()
+    };
+    let mut presenter = Presenter::new(Application::new(Local, helper));
+    presenter.step(Event::Open);
+    let row = &presenter.panel.rows[0];
+    assert_eq!(row.checked, Some(false));
+    assert!(row.restart_required);
+    assert!(row.detail.contains("Restart required to turn on"));
+    presenter.respond(Event::Toggle("system".into())).unwrap();
+    assert!(presenter.app.authorization_mut().changes.is_empty());
 }

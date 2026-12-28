@@ -1,4 +1,6 @@
-use crate::model::{self, Action, Backend, Keyboard, Mapping};
+//! Public command syntax and plain-text output. The application runs operations.
+use crate::app::Response;
+use crate::model::{ApplyResult, Keyboard, Mapping, Operation};
 use std::io::{self, Write};
 
 const HELP: &str = "\
@@ -7,20 +9,16 @@ capswap — swap Caps Lock and Left Ctrl per keyboard
   capswap [tray]              Open the tray with per-keyboard switches
   capswap list                List IDs, configured state and live keymaps
   capswap status [ID]         Show one keyboard (or all when ID is omitted)
-  capswap on|off|switch [ID]  Set or toggle a keyboard (polkit or sudo on Linux)
-  capswap access grant USER   Allow one active local user to use the helper
-  capswap access revoke USER  Restore standard authorization for that user
+  capswap on|off|switch [ID]  Set or toggle a keyboard
 
-Use 'internal' for the built-in AT keyboard. Omitting ID for a change
-is only allowed with one connected keyboard. Unknown live state usually
-means that the device cannot be read. Run 'sudo capswap status' to verify.
-Access changes require root on Linux. Use 'sudo capswap access grant \"$USER\"'
-after installing the package to enable passwordless CLI and tray access.";
+Omitting ID for a change is only allowed with one connected keyboard.";
 
-#[derive(Debug, PartialEq, Eq, Clone, Copy)]
-pub(crate) enum Access {
-    Grant,
-    Revoke,
+pub(crate) fn help(platform_help: &str, out: &mut impl Write) -> io::Result<()> {
+    writeln!(out, "{HELP}")?;
+    if !platform_help.is_empty() {
+        writeln!(out, "\n{platform_help}")?;
+    }
+    Ok(())
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -28,46 +26,24 @@ pub(crate) enum Command<'a> {
     Help,
     Version,
     Tray,
-    List(Option<&'a str>),
-    Update(Action, &'a str),
-    Access(Access, &'a str),
+    Operation(Operation<'a>),
 }
 
 pub(crate) fn parse(args: &[String]) -> io::Result<Command<'_>> {
-    if let [cmd, action, user] = args
-        && cmd == "access"
-        && !user.is_empty()
-        && !user.starts_with('-')
-    {
-        match action.as_str() {
-            "grant" => return Ok(Command::Access(Access::Grant, user)),
-            "revoke" => return Ok(Command::Access(Access::Revoke, user)),
-            _ => {}
-        }
+    match args {
+        [] => Ok(Command::Tray),
+        [cmd] if cmd == "tray" => Ok(Command::Tray),
+        [cmd] if matches!(cmd.as_str(), "-h" | "--help" | "help") => Ok(Command::Help),
+        [cmd] if matches!(cmd.as_str(), "-V" | "--version") => Ok(Command::Version),
+        _ => Operation::parse(args)
+            .map(Command::Operation)
+            .ok_or_else(|| {
+                io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "invalid arguments, run 'capswap --help'",
+                )
+            }),
     }
-    let cmd = args.first().map(String::as_str).unwrap_or("tray");
-    let id = args.get(1).map(String::as_str);
-    if args.len() <= 2 && !id.is_some_and(|s| s.is_empty() || s.starts_with('-')) {
-        match (cmd, id) {
-            ("-h" | "--help" | "help", None) => return Ok(Command::Help),
-            ("-V" | "--version", None) => return Ok(Command::Version),
-            ("tray", None) => return Ok(Command::Tray),
-            ("list", None) | ("status", _) => return Ok(Command::List(id)),
-            ("on" | "off" | "switch", _) => {
-                let action = if cmd == "switch" {
-                    Action::Switch
-                } else {
-                    Action::Set(cmd == "on")
-                };
-                return Ok(Command::Update(action, id.unwrap_or_default()));
-            }
-            _ => {}
-        }
-    }
-    Err(io::Error::new(
-        io::ErrorKind::InvalidInput,
-        "invalid arguments, run 'capswap --help'",
-    ))
 }
 
 fn state(on: bool) -> &'static str {
@@ -78,89 +54,109 @@ fn print_row(out: &mut impl Write, keyboard: &Keyboard) -> io::Result<()> {
     if let Mapping::Unknown(reason) = &keyboard.mapping {
         eprintln!("capswap: {} · {reason}", keyboard.id);
     }
-    writeln!(
+    write!(
         out,
-        "{}\t{}\t{}\t{}{}",
+        "{}\t{}\t{}\t{}",
         keyboard.id,
         state(keyboard.configured),
         keyboard.mapping.label(),
         keyboard.name,
-        if keyboard.ambiguous {
-            " (ambiguous ID)"
-        } else {
-            ""
-        }
-    )
+    )?;
+    if keyboard.ambiguous {
+        write!(out, " (ambiguous ID)")?;
+    }
+    if keyboard.restart_required {
+        write!(out, " (restart required)")?;
+    }
+    writeln!(out)
 }
 
-pub(crate) fn execute(
-    system: &impl Backend,
-    cmd: Command<'_>,
-    out: &mut impl Write,
-) -> io::Result<()> {
-    if matches!(cmd, Command::List(_) | Command::Update(..))
-        && let Some(warning) = system.warning()
-    {
-        eprintln!("capswap: {warning}");
-    }
-    match cmd {
-        Command::Help => writeln!(out, "{HELP}"),
-        Command::Version => writeln!(out, "capswap {}", env!("CARGO_PKG_VERSION")),
-        Command::Tray | Command::Access(..) => unreachable!("handled by the entry point"),
-        Command::List(id) => {
-            let devices = system.keyboards()?;
-            let rows = match id {
-                Some(selector) => {
-                    std::slice::from_ref(model::select(&devices, selector, |k| &k.id)?)
-                }
-                None => devices.as_slice(),
-            };
+pub(crate) fn print(response: Response, out: &mut impl Write) -> io::Result<()> {
+    match response {
+        Response::Delegated => Ok(()),
+        Response::Listed(devices) => {
             writeln!(out, "ID\tSAVED\tLIVE\tKEYBOARD")?;
-            for keyboard in rows {
+            for keyboard in &devices {
                 print_row(out, keyboard)?;
             }
             Ok(())
         }
-        Command::Update(action, id) => writeln!(out, "{}", state(system.update(id, action)?)),
+        Response::Updated(ApplyResult::Applied(on)) => writeln!(out, "{}", state(on)),
+        Response::Updated(ApplyResult::RestartRequired(on)) => {
+            writeln!(out, "{} (restart required)", state(on))
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::model::Action;
 
     #[test]
     fn parse_only_known_commands_and_arity() {
         let parse_args = |a: &[&str]| a.iter().map(|s| s.to_string()).collect::<Vec<_>>();
         assert_eq!(parse(&[]).unwrap(), Command::Tray);
         assert_eq!(parse(&parse_args(&["tray"])).unwrap(), Command::Tray);
-        for (name, action) in [("grant", Access::Grant), ("revoke", Access::Revoke)] {
-            assert_eq!(
-                parse(&parse_args(&["access", name, "alice"])).unwrap(),
-                Command::Access(action, "alice")
-            );
-        }
         assert_eq!(
-            parse(&parse_args(&["switch", "internal"])).unwrap(),
-            Command::Update(Action::Switch, "internal")
+            parse(&parse_args(&["switch", "kbd"])).unwrap(),
+            Command::Operation(Operation::Update(Action::Switch, "kbd"))
         );
         assert_eq!(
             parse(&parse_args(&["off"])).unwrap(),
-            Command::Update(Action::Set(false), "")
+            Command::Operation(Operation::Update(Action::Set(false), ""))
         );
         for invalid in [
             &["off", ""][..],
             &["list", "x"],
             &["on", "--all"],
             &["on", "x", "y"],
-            &["__apply"],
-            &["access", "grant"],
-            &["access", "grant", ""],
-            &["access", "grant", "--all"],
-            &["access", "revoke", "a", "b"],
-            &["access", "add", "alice"],
+            &["tray", "x"],
+            &["help", "x"],
+            &["--version", "x"],
         ] {
             assert!(parse(&parse_args(invalid)).is_err());
         }
+    }
+
+    #[test]
+    fn help_only_appends_available_platform_commands() {
+        let mut out = Vec::new();
+        help("", &mut out).unwrap();
+        assert_eq!(out, format!("{HELP}\n").as_bytes());
+        out.clear();
+        help("Platform commands", &mut out).unwrap();
+        assert_eq!(out, format!("{HELP}\n\nPlatform commands\n").as_bytes());
+    }
+
+    #[test]
+    fn restart_required_does_not_change_the_live_column() {
+        let device = Keyboard {
+            id: "global".into(),
+            name: "All keyboards".into(),
+            mapping: Mapping::Normal,
+            configured: true,
+            ambiguous: false,
+            restart_required: true,
+        };
+        let mut out = Vec::new();
+        print(Response::Listed(vec![device]), &mut out).unwrap();
+        assert_eq!(
+            out,
+            b"ID\tSAVED\tLIVE\tKEYBOARD\nglobal\ton\toff\tAll keyboards (restart required)\n"
+        );
+    }
+
+    #[test]
+    fn updates_print_once_and_distinguish_pending_restart() {
+        let mut out = Vec::new();
+        print(Response::Delegated, &mut out).unwrap();
+        print(Response::Updated(ApplyResult::Applied(false)), &mut out).unwrap();
+        print(
+            Response::Updated(ApplyResult::RestartRequired(true)),
+            &mut out,
+        )
+        .unwrap();
+        assert_eq!(out, b"off\non (restart required)\n");
     }
 }

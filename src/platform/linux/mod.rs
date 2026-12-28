@@ -1,20 +1,60 @@
 //! Linux implementation. Resolve device IDs again in the privileged process.
-mod prompt;
-mod tray;
-mod watch;
-pub(crate) use prompt::Prompt;
-pub(crate) use tray::wait_for_tray;
-pub(crate) mod access;
+mod access;
 mod discovery;
 mod evdev;
+mod prompt;
 mod store;
+mod tray;
+mod watch;
 
-use crate::model::{self, Action, Backend, Keyboard, Mapping};
+use super::{Entry, Platform};
+use crate::app::Application;
+use crate::model::{self, Action, ApplyResult, Backend, Keyboard, Mapping};
 use discovery::Keyboard as Physical;
+use prompt::Prompt;
 use std::io;
 use std::path::Path;
 
+pub(crate) struct Linux;
 pub(crate) struct System;
+
+impl Platform for Linux {
+    type System = System;
+    type Auth = Prompt;
+
+    const HELP: &'static str = "\
+Linux access management
+
+  capswap access grant USER   Allow one active local user to use the helper
+  capswap access revoke USER  Restore standard authorization for that user
+
+Use 'internal' for the built-in AT keyboard. Changes use polkit or sudo.
+Run 'sudo capswap status' to verify an unknown live mapping.
+After installing the package, run 'sudo capswap access grant \"$USER\"'
+to enable passwordless CLI and tray access.";
+
+    fn application() -> Application<System, Prompt> {
+        Application::new(System, Prompt::default())
+    }
+
+    fn entry(args: &[String]) -> io::Result<Entry<'_>> {
+        match args {
+            [cmd, event] if cmd == "__apply" => replay(event)?,
+            [cmd, rest @ ..] if cmd == access::ENTRY => return access::run(rest),
+            _ => {
+                let Some((action, user)) = access::admin::parse(args) else {
+                    return Ok(Entry::Public);
+                };
+                access::admin::configure(action, user)?;
+            }
+        }
+        Ok(Entry::Handled)
+    }
+
+    fn prepare_tray() -> io::Result<()> {
+        tray::wait_for_tray().map_err(io::Error::other)
+    }
+}
 
 fn describe(devices: &[Physical], enabled: &store::Enabled) -> Vec<Keyboard> {
     devices
@@ -23,6 +63,7 @@ fn describe(devices: &[Physical], enabled: &store::Enabled) -> Vec<Keyboard> {
             id: device.id.clone(),
             name: device.name.clone(),
             configured: enabled.contains(&device.id),
+            restart_required: false,
             mapping: evdev::inspect(&device.nodes)
                 .unwrap_or_else(|e| Mapping::Unknown(e.to_string())),
             ambiguous: devices.iter().filter(|d| d.id == device.id).count() != 1,
@@ -53,11 +94,19 @@ impl Backend for System {
         ))
     }
 
-    fn update(&self, id: &str, action: Action) -> io::Result<bool> {
+    fn matches(&self, id: &str, selector: &str) -> bool {
+        id == selector || (selector == "internal" && id.starts_with("i8042:"))
+    }
+
+    fn update(&self, id: &str, action: Action) -> io::Result<ApplyResult> {
         require_root()?;
         let state = store::Locked::acquire(Path::new(store::ROOT))?;
         let devices = discovery::discover()?;
-        let keyboard = model::select(&devices, id, |k| &k.id)?;
+        let keyboard = model::select(
+            devices
+                .iter()
+                .filter(|k| id.is_empty() || self.matches(&k.id, id)),
+        )?;
         let mut enabled = state.read()?;
         let target = match action {
             Action::Set(value) => value,
@@ -79,7 +128,7 @@ impl Backend for System {
             }
             state.save(&enabled)
         })?;
-        Ok(target)
+        Ok(ApplyResult::Applied(target))
     }
 
     fn warning(&self) -> Option<&'static str> {
@@ -97,7 +146,7 @@ impl Backend for System {
 
 /// udev adds each input interface separately. Only replay the arriving node,
 /// since a sibling may not have a /dev entry yet. Never toggle on hotplug.
-pub(crate) fn replay(event: &str) -> io::Result<()> {
+fn replay(event: &str) -> io::Result<()> {
     require_root()?;
     let dir = Path::new(store::ROOT);
     if !dir.try_exists()? {
@@ -124,7 +173,7 @@ fn replay_node<'a>(
             continue;
         }
         if let Some(node) = keyboard.nodes.iter().find(|n| n.event == event) {
-            model::select(devices, &keyboard.id, |d| &d.id)?;
+            model::select(devices.iter().filter(|d| d.id == keyboard.id))?;
             return Ok(Some(node));
         }
     }
@@ -135,6 +184,45 @@ fn replay_node<'a>(
 mod tests {
     use super::*;
     use discovery::{Node, Scan};
+
+    #[test]
+    fn only_at_devices_use_the_internal_alias() {
+        assert!(System.matches("i8042:serio0", "internal"));
+        assert!(!System.matches("usb:abc", "internal"));
+        assert!(System.matches("usb:abc", "usb:abc"));
+        assert!(!System.matches("usb:abc", "usb"));
+    }
+
+    #[test]
+    fn privileged_snapshots_override_local_read_errors() {
+        use crate::app::Snapshot;
+        // Both legacy readers and those with a trailing diagnostic field.
+        for suffix in ["", "|"] {
+            let rows = format!(
+                "i8042:serio0 off false false AT Translated Set 2 keyboard{suffix}\t\
+                 usb:04fe:0021:port:0000000000000000:3:2 off false false PFU Limited HHKB-Hybrid{suffix}"
+            );
+            let mut app = Application::new(System, Prompt::with_live_snapshot(&rows));
+            app.panel_opened();
+            let Snapshot::Ready {
+                devices,
+                offer_verification,
+            } = app.snapshot().unwrap()
+            else {
+                panic!("expected an authorized snapshot");
+            };
+            assert!(!offer_verification);
+            assert_eq!(devices.len(), 2);
+            assert_ne!(devices[0].id, devices[1].id);
+            assert_eq!(devices[0].name, "AT Translated Set 2 keyboard");
+            assert_eq!(devices[1].name, "PFU Limited HHKB-Hybrid");
+            for device in devices {
+                assert_eq!(device.mapping, Mapping::Normal);
+                assert!(!device.configured);
+                assert!(!device.restart_required);
+            }
+        }
+    }
 
     fn keyboard(id: &str, event: &str) -> Physical {
         Physical {

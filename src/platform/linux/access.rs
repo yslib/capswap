@@ -1,15 +1,16 @@
 //! One restricted pkexec entry point for the CLI and tray. The access file
 //! only hints when to request a live read. It never authorizes a request.
-pub(crate) mod admin;
+pub(super) mod admin;
 
-use super::{System, effective_uid, require_root};
-use crate::cli::{self, Command};
+use super::{effective_uid, require_root};
+use crate::model::{Action, Dispatch, Mode, Operation};
+use crate::platform::Entry;
 use std::io;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::process;
 
-pub(crate) const ENTRY: &str = "__manage";
+pub(super) const ENTRY: &str = "__manage";
 const ACCESS: &str = "/etc/capswap/access";
 const PROGRAM: &str = "/usr/bin/capswap";
 
@@ -57,37 +58,72 @@ pub(super) fn pkexec(installed: Option<&Path>) -> io::Result<process::Command> {
     Ok(child)
 }
 
-fn needs_helper(command: &Command<'_>, root: bool, automatic: bool) -> bool {
-    !root
-        && match command {
-            Command::List(_) => automatic,
-            Command::Update(..) => true,
-            _ => false,
-        }
-}
-
-/// Inherit the CLI's terminal and output. Never retry a failed write. A
-/// switch must be resolved inside the privileged settings lock exactly once.
-pub(crate) fn delegate(command: &Command<'_>, args: &[String]) -> io::Result<bool> {
-    let helper = installed();
-    if !needs_helper(command, effective_uid() == 0, helper.is_some()) {
-        return Ok(false);
+// Keep the installed helper's wire format stable. Only keyboard operations can
+// be represented here, and no other arguments from the caller are forwarded.
+fn helper_args(operation: Operation<'_>) -> (&'static str, &str) {
+    match operation {
+        Operation::List(None) => ("list", ""),
+        Operation::List(Some(id)) => ("status", id),
+        Operation::Update(Action::Set(true), id) => ("on", id),
+        Operation::Update(Action::Set(false), id) => ("off", id),
+        Operation::Update(Action::Switch, id) => ("switch", id),
     }
-    let status = pkexec(helper.as_deref())?
-        .args(args)
-        .status()
-        .map(|status| status.code());
-    outcome(command, status)
 }
 
-fn outcome(command: &Command<'_>, status: io::Result<Option<i32>>) -> io::Result<bool> {
+fn validate_id(id: &str) -> io::Result<()> {
+    if id.starts_with('-')
+        || !id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b':' | b'-'))
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "invalid keyboard ID",
+        ));
+    }
+    Ok(())
+}
+
+pub(super) fn command(
+    operation: Operation<'_>,
+    mode: Mode,
+    root: bool,
+    helper: Option<&Path>,
+) -> io::Result<Option<process::Command>> {
+    match (mode, operation) {
+        (Mode::Blocking, _) if root => return Ok(None),
+        (Mode::Blocking, Operation::List(_)) if helper.is_none() => return Ok(None),
+        (Mode::Blocking, _) => {}
+        (Mode::Background, Operation::Update(Action::Set(_), id)) if !id.is_empty() => {}
+        (Mode::Background, _) => {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "expected an explicit keyboard state and ID",
+            ));
+        }
+    }
+    let (verb, id) = helper_args(operation);
+    validate_id(id)?;
+    let mut child = pkexec(helper)?;
+    child.arg(verb);
+    if !id.is_empty() {
+        child.arg(id);
+    }
+    Ok(Some(child))
+}
+
+/// Never retry a failed write. Resolve a switch under the settings lock once.
+pub(super) fn outcome(
+    operation: Operation<'_>,
+    status: io::Result<Option<i32>>,
+) -> io::Result<Dispatch> {
     match status {
-        Ok(Some(0)) => Ok(true),
+        Ok(Some(0)) => Ok(Dispatch::Delegated),
         // An inactive or remote login can match the hint. If pkexec never
         // ran the helper, retain the local inventory with unverified states.
-        Err(_) | Ok(Some(126 | 127)) if matches!(command, Command::List(_)) => {
+        Err(_) | Ok(Some(126 | 127)) if matches!(operation, Operation::List(_)) => {
             eprintln!("capswap: privileged read unavailable, showing local results");
-            Ok(false)
+            Ok(Dispatch::Local)
         }
         Err(e) => Err(io::Error::other(format!(
             "could not start pkexec ({e}), try sudo capswap"
@@ -102,44 +138,30 @@ fn outcome(command: &Command<'_>, status: io::Result<Option<i32>>) -> io::Result
 
 // pkexec matches only the executable and argv[1]. Treat every subsequent
 // argument as untrusted, including invocations that bypass the public CLI.
-fn restricted(args: &[String]) -> io::Result<Command<'_>> {
-    let command = cli::parse(args)?;
-    let id = match &command {
-        Command::List(id) => id.unwrap_or_default(),
-        Command::Update(_, id) => *id,
-        _ => {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "invalid helper operation",
-            ));
-        }
-    };
-    if !id
-        .bytes()
-        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b':' | b'-'))
-    {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "invalid keyboard ID",
-        ));
+fn restricted(args: &[String]) -> io::Result<Operation<'_>> {
+    let operation = Operation::parse(args)
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "invalid helper operation"))?;
+    match operation {
+        Operation::List(None) => {}
+        Operation::List(Some(id)) | Operation::Update(_, id) => validate_id(id)?,
     }
-    Ok(command)
+    Ok(operation)
 }
 
-pub(crate) fn run(args: &[String]) -> io::Result<()> {
+pub(super) fn run(args: &[String]) -> io::Result<Entry<'_>> {
     require_root()?;
     if let [cmd] = args
         && cmd == "watch"
     {
-        return super::watch::watch();
+        super::watch::watch()?;
+        return Ok(Entry::Handled);
     }
-    cli::execute(&System, restricted(args)?, &mut io::stdout().lock())
+    Ok(Entry::Restricted(restricted(args)?))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::Action;
 
     #[test]
     fn access_hint_is_specific_to_the_installed_copy_and_account() {
@@ -168,34 +190,74 @@ mod tests {
 
     #[test]
     fn only_opted_in_reads_and_non_root_changes_delegate() {
-        let read = Command::List(None);
-        let write = Command::Update(Action::Switch, "internal");
-        for auto in [false, true] {
-            assert!(needs_helper(&write, false, auto));
-            assert_eq!(needs_helper(&read, false, auto), auto);
-            for cmd in [&write, &read, &Command::Tray, &Command::Help] {
-                assert!(!needs_helper(cmd, true, auto));
+        let read = Operation::List(None);
+        let write = Operation::Update(Action::Switch, "internal");
+        for helper in [None, Some(Path::new(PROGRAM))] {
+            let delegates = |op, root| command(op, Mode::Blocking, root, helper).unwrap().is_some();
+            assert!(delegates(write, false));
+            assert_eq!(delegates(read, false), helper.is_some());
+            assert!(!delegates(read, true));
+            assert!(!delegates(write, true));
+        }
+    }
+
+    #[test]
+    fn typed_requests_round_trip_through_the_installed_helper_protocol() {
+        for (op, args) in [
+            (Operation::List(None), &["list"][..]),
+            (Operation::List(Some("internal")), &["status", "internal"]),
+            (Operation::Update(Action::Switch, ""), &["switch"]),
+            (
+                Operation::Update(Action::Set(true), "usb:a:1"),
+                &["on", "usb:a:1"],
+            ),
+            (
+                Operation::Update(Action::Set(false), "i8042:serio0"),
+                &["off", "i8042:serio0"],
+            ),
+        ] {
+            for mode in [Mode::Blocking, Mode::Background] {
+                let launch = command(op, mode, false, Some(Path::new(PROGRAM)));
+                if matches!(mode, Mode::Background)
+                    && !matches!(op, Operation::Update(Action::Set(_), _))
+                {
+                    assert!(launch.is_err());
+                    continue;
+                }
+                let cmd = launch.unwrap().unwrap();
+                let tail = cmd
+                    .get_args()
+                    .skip(2)
+                    .map(|v| v.to_str().unwrap().to_owned())
+                    .collect::<Vec<_>>();
+                assert_eq!(tail, args);
+                assert_eq!(restricted(&tail).unwrap(), op);
             }
-            assert!(!needs_helper(&Command::Tray, false, auto));
+        }
+        for op in [
+            Operation::Update(Action::Set(true), ""),
+            Operation::Update(Action::Switch, "usb:a:1"),
+        ] {
+            assert!(command(op, Mode::Background, false, None).is_err());
         }
     }
 
     #[test]
     fn denied_reads_keep_the_local_inventory_but_writes_never_retry() {
-        for command in [
-            Command::List(None),
-            Command::Update(Action::Switch, "internal"),
+        for op in [
+            Operation::List(None),
+            Operation::Update(Action::Switch, "internal"),
         ] {
-            assert!(outcome(&command, Ok(Some(0))).unwrap());
-            assert!(outcome(&command, Ok(Some(1))).is_err());
+            assert_eq!(outcome(op, Ok(Some(0))).unwrap(), Dispatch::Delegated);
+            assert!(outcome(op, Ok(Some(1))).is_err());
             for failure in [
                 Ok(Some(126)),
                 Ok(Some(127)),
                 Err(io::ErrorKind::NotFound.into()),
             ] {
-                let result = outcome(&command, failure);
-                if matches!(command, Command::List(_)) {
-                    assert!(!result.unwrap());
+                let result = outcome(op, failure);
+                if matches!(op, Operation::List(_)) {
+                    assert_eq!(result.unwrap(), Dispatch::Local);
                 } else {
                     assert!(result.is_err());
                 }

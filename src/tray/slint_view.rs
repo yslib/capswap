@@ -1,6 +1,6 @@
-//! Slint owns the event loop, tray registration and window. The shared
-//! presenter still owns authorization and decides which rows can be changed.
-use super::{Authorization, Backend, Event, Panel, Presenter, Session};
+//! Slint owns the event loop, tray registration and window. The presenter
+//! decides which rows can be changed and forwards user intent to the application.
+use super::{Authorization, Backend, Event, Panel, Presenter};
 use slint::{ComponentHandle, ModelRc, VecModel};
 use std::{cell::RefCell, io, rc::Rc};
 
@@ -23,6 +23,7 @@ slint::slint! {
         label: string,
         detail: string,
         verified: bool,
+        restart-required: bool,
         swapped: bool,
     }
 
@@ -67,6 +68,7 @@ slint::slint! {
                         }
                         if device.verified : Switch {
                             accessible-label: device.label;
+                            enabled: !device.restart-required;
                             in property <bool> observed: device.swapped;
                             checked: self.observed;
                             // A tap requests a change. Only fresh device data can confirm one.
@@ -102,6 +104,7 @@ fn render(window: &KeyboardPanel, panel: &Panel) {
             label: row.label.as_str().into(),
             detail: row.detail.as_str().into(),
             verified: row.checked.is_some(),
+            restart_required: row.restart_required,
             swapped: row.checked.unwrap_or(false),
         })
         .collect::<Vec<_>>();
@@ -117,13 +120,13 @@ pub(super) fn run(
     let window = KeyboardPanel::new().map_err(error)?;
     let tray = TrayIcon::new().map_err(error)?;
     let weak = window.as_weak();
-    let state = RefCell::new((presenter, Session::default()));
+    let state = RefCell::new(presenter);
     let dispatch = Rc::new(move |event| {
         let Some(window) = weak.upgrade() else { return };
         let open = matches!(event, Event::Open);
-        let (presenter, session) = &mut *state.borrow_mut();
-        if presenter.step(session, event) {
-            render(&window, &session.panel);
+        let mut presenter = state.borrow_mut();
+        if presenter.step(event) {
+            render(&window, &presenter.panel);
         }
         if open && let Err(e) = window.show() {
             eprintln!("capswap: {e}");

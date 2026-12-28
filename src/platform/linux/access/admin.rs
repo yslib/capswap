@@ -1,7 +1,6 @@
 //! Local administrator configuration. Never reachable through __manage.
 use super::super::store;
 use super::{PROGRAM, effective_uid, protected_dir, protected_file, require_root};
-use crate::cli::Access;
 use std::ffi::{CStr, CString};
 use std::fs::{self, File, Permissions};
 use std::io::{self, Write};
@@ -12,6 +11,27 @@ use std::path::Path;
 const POLICY: &str = "/usr/share/polkit-1/actions/io.github.yslib.capswap.policy";
 const RULE: &str = "/etc/polkit-1/rules.d/49-capswap.rules";
 const TEMPLATE: &str = include_str!("49-capswap.rules.in");
+
+#[derive(Debug, PartialEq, Eq)]
+pub(in crate::platform::linux) enum Access {
+    Grant,
+    Revoke,
+}
+
+pub(in crate::platform::linux) fn parse(args: &[String]) -> Option<(Access, &str)> {
+    let [cmd, action, name] = args else {
+        return None;
+    };
+    if cmd != "access" || name.is_empty() || name.starts_with('-') {
+        return None;
+    }
+    let action = match action.as_str() {
+        "grant" => Access::Grant,
+        "revoke" => Access::Revoke,
+        _ => return None,
+    };
+    Some((action, name))
+}
 
 // Only an unescaped JS string literal from this alphabet may enter the rule.
 fn valid_name(name: &str) -> bool {
@@ -55,7 +75,7 @@ fn account_uid(name: &str) -> io::Result<u32> {
     ))
 }
 
-pub(crate) fn configure(action: Access, name: &str) -> io::Result<()> {
+pub(in crate::platform::linux) fn configure(action: Access, name: &str) -> io::Result<()> {
     require_root().map_err(|_| {
         io::Error::new(
             io::ErrorKind::PermissionDenied,
@@ -189,6 +209,28 @@ fn apply(rule: &Path, hint: &Path, name: &str, grant: Option<u32>) -> io::Result
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn admin_commands_require_one_named_user() {
+        let args = |a: &[&str]| a.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        for (name, action) in [("grant", Access::Grant), ("revoke", Access::Revoke)] {
+            assert_eq!(
+                parse(&args(&["access", name, "alice"])),
+                Some((action, "alice"))
+            );
+        }
+        for invalid in [
+            &["grant", "alice"][..],
+            &["status", "grant", "alice"],
+            &["access", "grant"],
+            &["access", "grant", ""],
+            &["access", "grant", "--all"],
+            &["access", "revoke", "a", "b"],
+            &["access", "add", "alice"],
+        ] {
+            assert_eq!(parse(&args(invalid)), None);
+        }
+    }
 
     #[test]
     fn only_safe_login_names_can_enter_the_rule() {
