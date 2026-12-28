@@ -1,8 +1,10 @@
 # Architecture
 
+See the [design and development guide in Chinese](design.md) for design decisions, worked examples, compatibility constraints and a guide to the source and tests.
+
 ## Runtime boundaries
 
-The entry point selects `platform::Native` at compile time. Runtime target selection lives in `src/platform/mod.rs`. Both frontends share `app::Application` and the contracts in `model`. There is no runtime backend registry.
+The entry point selects `platform::Native` at compile time. The platform alias lives in `src/platform/mod.rs`. Both frontends share `app::Application` and the contracts in `model`. There is no runtime backend registry.
 
 | Interface | Responsibilities |
 | --- | --- |
@@ -24,7 +26,7 @@ A platform can consume a private command or return a validated `Entry::Restricte
 
 `Backend::link_capability` defaults to `IndependentOnly`. Linux offers `Switchable`. A system-wide backend can return `LinkedOnly` and implement `update_all` with a single system operation. The tray then shows a group switch without a mode selector.
 
-The tray owns the link target and the set of observed attachments. They live only in the presenter. Linking adopts a unanimous live value without writing. For differing values the user chooses a target or cancels. An explicit target becomes active after the batch succeeds. Unlinking discards the session without touching the devices. A separate CLI process can change the mappings but has no access to this session.
+The tray owns the link target and the set of observed attachments. They live only in the presenter. Linking adopts a unanimous live value without writing. For differing verified values or an empty inventory, the user chooses a target or cancels. An empty inventory needs no write. If a batch is needed, the session adopts the new target on the first ready snapshot after success. Unlinking discards the session without touching the devices. A separate CLI process can change the mappings but has no access to this session.
 
 While linked, a new verified attachment that disagrees with the target gets one update attempt. A transient instance token distinguishes reconnections between polls. The tray keeps polling with the panel closed. External changes and failed writes stay visible for manual reconciliation. There is no automatic retry loop. Only unanimous live readings determine the group switch position.
 
@@ -36,7 +38,7 @@ Return `ApplyResult::RestartRequired` for a deferred change. Subsequent snapshot
 
 ## Linux authorization
 
-Both frontends use `platform::linux::access` to run `/usr/bin/pkexec <helper-path> __manage …`. The helper checks effective UID 0, accepts only live queries, a read-only watch and `on`, `off` or `switch`. It validates selectors and lets the backend resolve IDs against newly enumerated devices. It cannot launch the GUI, run a program, replay a udev event or accept a device path. A root CLI call runs directly. A denied write is never retried.
+Both frontends use `platform::linux::access` to run `/usr/bin/pkexec <helper-path> __manage …`. The helper checks effective UID 0, accepts only live queries, a read-only watch and `on`, `off` or `switch`. It validates selectors and lets the backend resolve IDs against newly enumerated devices. It accepts no GUI requests, arbitrary commands, udev events or device paths. The backend invokes a fixed udevadm command when rules change. A root CLI call runs directly.
 
 The package owns the system action. Local administrators opt in to passwordless access for one account with `sudo capswap access grant USER`. The Linux platform handles grant and revoke before public command parsing. They require root and are excluded from the restricted helper's allowlist.
 
@@ -44,7 +46,7 @@ The package owns the system action. Local administrators opt in to passwordless 
 - `/etc/polkit-1/rules.d/49-capswap.rules` grants that action for the exact helper path, root target, named account and active local session. Any program running as that user in that session can request these operations.
 - `/etc/capswap/access` contains the UID and installed path. It tells the tray and CLI when to request a live read through the installed helper. The hint itself confers no authority. Both frontends reject symlinks, non-root owners and writable paths outside root's control. A checkout build can also use the installed helper.
 
-The grant command checks the account, packaged policy, protected executable and directory ownership. It serializes grant changes by locking the access directory. Each file is written by atomic replacement. If publishing the rule fails, it attempts to restore the previous hint. Revocation removes the matching rule first. Polkit authorizes a watch at launch. Quit the tray to stop a previously authorized reader. If a watch fails the tray returns to local readings. Opening the panel retries an installed grant once. Background updates never repeat authorization prompts.
+The grant command checks the account, packaged policy, protected executable and directory ownership. It serializes grant changes by locking the access directory. Each file is written by atomic replacement. If publishing the rule fails, it attempts to restore the previous hint. Revocation removes the matching rule first. Polkit authorizes a watch at launch. Quit the tray to stop a previously authorized reader. If a watch fails the tray returns to local readings. Opening the panel retries an installed grant once. A failed write is never retried automatically. While linked, each newly attached keyboard that needs a change can require its own authorization, even with the panel closed.
 
 ## Packaging
 
