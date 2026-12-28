@@ -128,7 +128,6 @@ fn restricted(args: &[String]) -> io::Result<Command<'_>> {
 
 pub(crate) fn run(args: &[String]) -> io::Result<()> {
     require_root()?;
-    #[cfg(feature = "tray")]
     if let [cmd] = args
         && cmd == "watch"
     {

@@ -3,6 +3,6 @@ Type=Application
 Name=Capswap
 Comment=Swap Caps Lock and Left Ctrl per keyboard
 Exec=/usr/bin/capswap tray
-Icon=input-keyboard
+Icon=capswap
 Terminal=false
 Categories=Utility;

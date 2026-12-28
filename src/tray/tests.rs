@@ -73,42 +73,6 @@ impl Authorization for Helper {
     }
 }
 
-struct ScriptedView(usize);
-impl View for ScriptedView {
-    fn render(&mut self, _: &Panel) {}
-    fn wait(&mut self, panel: &Panel) -> Event {
-        self.0 += 1;
-        match self.0 {
-            1 => {
-                assert_eq!(panel.rows[0].checked, None);
-                assert!(panel.offer_verification);
-                Event::Verify
-            }
-            2 => {
-                assert!(panel.rows.is_empty());
-                Event::Refresh
-            }
-            3 => {
-                assert_eq!(panel.rows.len(), 2);
-                assert_eq!(panel.rows[1].checked, Some(false));
-                Event::Toggle(1)
-            }
-            4 => {
-                assert_eq!(panel.notice, "cancelled");
-                assert_eq!(panel.rows[1].checked, Some(false));
-                Event::Refresh
-            }
-            5 => {
-                assert_eq!(panel.rows.len(), 1);
-                assert_eq!(panel.rows[0].id, "b");
-                assert_eq!(panel.rows[0].checked, Some(true));
-                Event::Quit
-            }
-            _ => unreachable!(),
-        }
-    }
-}
-
 #[test]
 fn verify_then_cancel_write_then_hotplug_and_external_change() {
     let both = vec![device("a", Mapping::Swapped), device("b", Mapping::Normal)];
@@ -124,7 +88,25 @@ fn verify_then_cancel_write_then_hotplug_and_external_change() {
             ..Helper::default()
         },
     };
-    presenter.show(&mut ScriptedView(0));
+    let mut state = Session::default();
+    presenter.step(&mut state, Event::Open);
+    assert!(state.panel.offer_verification);
+    assert_eq!(state.panel.rows[0].checked, None);
+    presenter.step(&mut state, Event::Verify);
+    assert!(state.panel.rows.is_empty());
+    presenter.step(&mut state, Event::Refresh);
+    assert_eq!(state.panel.rows[1].checked, Some(false));
+    presenter.step(&mut state, Event::Toggle("b".into()));
+    assert_eq!(state.panel.notice, "cancelled");
+    assert_eq!(state.panel.rows[1].checked, Some(false));
+    presenter.step(&mut state, Event::Refresh);
+    assert_eq!(state.panel.rows.len(), 1);
+    assert_eq!(state.panel.rows[0].id, "b");
+    assert_eq!(state.panel.rows[0].checked, Some(true));
+    // A delayed event from the removed keyboard must not target its replacement.
+    presenter
+        .respond(&state.panel, Event::Toggle("a".into()))
+        .unwrap();
     assert_eq!(presenter.authorization.changes, [("b".to_owned(), true)]);
 }
 
@@ -146,13 +128,16 @@ fn unreadable_interface_cannot_toggle_and_recovers_on_live_read() {
     assert_eq!(failed.rows[0].detail, reason);
     assert_eq!(failed.rows[0].checked, None);
     assert!(!failed.offer_verification);
-    presenter.respond(&failed, Event::Toggle(0)).unwrap();
+    presenter
+        .respond(&failed, Event::Toggle("a".into()))
+        .unwrap();
     assert!(presenter.authorization.changes.is_empty());
     let recovered = presenter.refresh().unwrap();
     assert_eq!(recovered.rows[0].checked, Some(false));
     assert_eq!(recovered.rows[0].detail, "differs from saved");
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn live_thinkpad_and_hhkb_snapshot_overrides_local_permission_errors() {
     // Use an anonymized USB route. Exercise both the original installed
@@ -178,4 +163,59 @@ fn live_thinkpad_and_hhkb_snapshot_overrides_local_permission_errors() {
             assert!(row.detail.is_empty());
         }
     }
+}
+
+#[test]
+fn toggle_waits_for_readback_and_does_not_reuse_a_disappearing_row() {
+    #[derive(Default)]
+    struct Delayed {
+        pending: bool,
+        swapped: bool,
+        requests: usize,
+    }
+    impl Authorization for Delayed {
+        fn start(&mut self, id: &str, target: bool) -> io::Result<()> {
+            assert_eq!((id, target), ("internal", true));
+            self.requests += 1;
+            self.pending = true;
+            Ok(())
+        }
+        fn pending(&mut self) -> io::Result<bool> {
+            Ok(self.pending)
+        }
+        fn verify(&mut self) -> io::Result<()> {
+            unreachable!()
+        }
+        fn verification(&mut self) -> io::Result<Verification> {
+            let live = if self.swapped {
+                Mapping::Swapped
+            } else {
+                Mapping::Normal
+            };
+            Ok(Verification::Live(vec![
+                device("internal", live),
+                device("external", Mapping::Normal),
+            ]))
+        }
+    }
+    let mut presenter = Presenter {
+        system: Local,
+        authorization: Delayed::default(),
+    };
+    let mut state = Session::default();
+    assert!(presenter.step(&mut state, Event::Open));
+    assert_eq!(state.panel.rows[0].checked, Some(false));
+    assert!(presenter.step(&mut state, Event::Toggle("internal".into())));
+    assert!(state.panel.rows.is_empty());
+    // Ignore an extra click while no verified row is displayed.
+    assert!(!presenter.step(&mut state, Event::Toggle("internal".into())));
+    assert_eq!(presenter.authorization.requests, 1);
+    presenter.authorization.pending = false;
+    assert!(presenter.step(&mut state, Event::Refresh));
+    assert_eq!(state.panel.rows[0].checked, Some(false));
+    presenter.authorization.swapped = true;
+    assert!(presenter.step(&mut state, Event::Refresh));
+    assert_eq!(state.panel.rows[0].checked, Some(true));
+    assert_eq!(state.panel.rows[1].checked, Some(false));
+    assert!(!presenter.step(&mut state, Event::Refresh));
 }

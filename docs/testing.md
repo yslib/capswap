@@ -4,15 +4,18 @@
 
 1. Run `cargo xtask check`. Stage into a new directory with `cargo xtask stage --destdir target/stage`. This writes no live system files. Run `cargo build --locked --release` for the checkout commands below.
 2. Run `./target/release/capswap list` and `sudo ./target/release/capswap status`. Check one row per physical keyboard, distinct IDs for two identical USB devices, and no virtual keyd keyboard.
-3. Launch `./target/release/capswap tray` as a normal user. Check for a keyboard icon and no Ayatana warning. Click the icon to open the native switch panel. Close and reopen it. If needed, use **Verify keyboard state…**. Cancelling authorization must never check a switch. Compare switches with the LIVE column of the privileged status command.
+3. Launch `./target/release/capswap tray` as a normal user. Check for the double-arrow icon. Click it to open the Slint switch panel. Close and reopen it. If needed, use **Verify keyboard state…**. Cancelling authorization must never check a switch. Compare switches with the LIVE column of the privileged status command.
 4. Unplug and reconnect the external keyboard or switch the KVM. Only the matching row should disappear or return. No writes are required for these checks.
+
+5. Run `capswap` without arguments in place of `capswap tray`. Start the desktop tray host after capswap and restart it while capswap is running. Confirm the icon appears both times. Close and reopen the window, then use **Quit**. Repeat on X11 and Wayland where available.
+6. With the tray stopped, run `env -u DISPLAY -u WAYLAND_DISPLAY -u DBUS_SESSION_BUS_ADDRESS ./target/release/capswap --help` and check the CLI runs without a desktop session. Try a read-only query from a VT.
 
 ## Arch package inspection
 
-Build as a normal user with `cargo xtask package`, then repeat with `cargo xtask package --cli-only`. Use the exact artifact paths from the output.
+Build as a normal user with `cargo xtask package`. Use the exact artifact path from the output.
 
-1. Run `pacman -Qip FILE` and `bsdtar -tvf FILE` on each. Expect root ownership, an executable `usr/bin/capswap`, license, udev rule and action. Only the full package has a desktop file and GTK dependencies. Neither should contain `etc/`, local usernames, a .rules authorization grant or an install script.
-2. Check that desktop, policy and udev paths match `/usr/bin/capswap` and have no build paths. Verify the action requires `__manage` as its first argument.
+1. Run `pacman -Qip FILE` and `bsdtar -tvf FILE`. Expect one root-owned executable at `usr/bin/capswap`, the two licenses, udev rule, polkit action, desktop file and icon. The package should contain no `etc/`, local usernames, authorization grants or install script.
+2. Check that desktop, policy and udev paths match `/usr/bin/capswap` and have no build paths. Verify the action requires `__manage` as its first argument. Check the package conflicts with the retired `capswap-cli` package.
 3. For an upgrade test, save the output of `capswap status` and check it again after installing a rebuilt package with pacman and restarting the tray. Previously enabled mappings and an explicit local grant should remain.
 
 ## Check authorization without changing mappings
@@ -38,5 +41,5 @@ Do this when ready to test on actual hardware. Keep an alternate input method av
 1. Record initial keymaps. Start with both pairs normal and release both keys before switching.
 2. Run `sudo ./target/release/capswap on internal`. Verify LIVE and SAVED both read on. Physical Caps Lock should act as Ctrl in a shortcut. Left Ctrl should toggle Caps Lock. Right Ctrl and the external keyboard should keep their behavior.
 3. Toggle back using the tray. Verify the CLI and tray agree. Repeat with two same-model keyboards on different ports. Check that a change on one leaves the other alone.
-4. For boot and hotplug tests, use either installation mode. Enable only the target keyboard. Quit the tray, reconnect on the same port and check status. Reboot and test at the ordinary login screen and a VT, allowing for any other remapper started during boot.
+4. For boot and hotplug tests, install the package. Enable only the target keyboard. Quit the tray, reconnect on the same port and check status. Reboot and test at the ordinary login screen and a VT, allowing for any other remapper started during boot.
 5. Restore each keyboard that started normal with `sudo capswap off ID` or the same command using the checkout binary. Verify LIVE off before resuming any previous remapper. Inspect udev errors with `journalctl -b -u systemd-udevd` if replay failed.

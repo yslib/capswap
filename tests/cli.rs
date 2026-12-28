@@ -3,6 +3,9 @@ use std::process::{Command, Output};
 
 fn run(args: &[&str]) -> Output {
     Command::new(env!("CARGO_BIN_EXE_capswap"))
+        .env_remove("DISPLAY")
+        .env_remove("WAYLAND_DISPLAY")
+        .env_remove("DBUS_SESSION_BUS_ADDRESS")
         .args(args)
         .output()
         .unwrap()
@@ -35,12 +38,4 @@ fn reject_malformed_invocations_before_backend_access() {
         assert!(!out.status.success());
         assert!(String::from_utf8_lossy(&out.stderr).contains("invalid arguments"));
     }
-}
-
-#[cfg(not(feature = "tray"))]
-#[test]
-fn cli_only_build_never_tries_to_load_gtk() {
-    let out = run(&[]);
-    assert!(!out.status.success());
-    assert!(String::from_utf8_lossy(&out.stderr).contains("tray unavailable"));
 }
