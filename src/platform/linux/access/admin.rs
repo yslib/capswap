@@ -1,11 +1,10 @@
 //! Local administrator configuration. Never reachable through __manage.
-use super::super::store;
-use super::{PROGRAM, effective_uid, protected_dir, protected_file, require_root};
+use super::super::files::{existing, lock_dir, protected_dir, protected_file, replace};
+use super::{PROGRAM, effective_uid, require_root};
 use std::ffi::{CStr, CString};
-use std::fs::{self, File, Permissions};
-use std::io::{self, Write};
+use std::fs;
+use std::io;
 use std::mem::MaybeUninit;
-use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::Path;
 
 const POLICY: &str = "/usr/share/polkit-1/actions/io.github.yslib.capswap.policy";
@@ -111,55 +110,19 @@ pub(in crate::platform::linux) fn configure(action: Access, name: &str) -> io::R
         Access::Revoke => None,
     };
     let rule = Path::new(RULE);
-    let state = Path::new(store::ROOT);
-    if !protected_dir(rule.parent().unwrap()) || (state.try_exists()? && !protected_dir(state)) {
+    let state = Path::new(super::ACCESS).parent().unwrap();
+    if !protected_dir(rule.parent().unwrap()) {
         return Err(io::Error::other(
             "missing or unsafe authorization directory",
         ));
     }
-    let _lock = store::Locked::acquire(state)?;
-    if !protected_dir(state) {
-        return Err(io::Error::other("unsafe capswap settings directory"));
-    }
+    let _lock = lock_dir(state)?;
     apply(rule, Path::new(super::ACCESS), name, grant)
 }
 
-fn existing(path: &Path) -> io::Result<Option<String>> {
-    match path.symlink_metadata() {
-        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
-        Err(e) => Err(e),
-        Ok(m) if m.is_file() && m.uid() == effective_uid() && m.mode() & 0o022 == 0 => {
-            fs::read_to_string(path).map(Some)
-        }
-        Ok(_) => Err(io::Error::other(format!("unsafe file {}", path.display()))),
-    }
-}
-
-// Temporary files have no .rules extension. Polkit sees only complete rules.
-fn replace(path: &Path, text: Option<&str>) -> io::Result<()> {
-    let Some(text) = text else {
-        return match fs::remove_file(path) {
-            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
-            other => other,
-        };
-    };
-    let tmp = path.with_extension(format!("{}.tmp", std::process::id()));
-    let mut file = File::create_new(&tmp)?;
-    let result = (|| {
-        file.write_all(text.as_bytes())?;
-        file.set_permissions(Permissions::from_mode(0o644))?;
-        file.sync_all()?;
-        fs::rename(&tmp, path)
-    })();
-    if result.is_err() {
-        let _ = fs::remove_file(tmp);
-    }
-    result
-}
-
 fn apply(rule: &Path, hint: &Path, name: &str, grant: Option<u32>) -> io::Result<()> {
-    let old_rule = existing(rule)?;
-    let old_hint = existing(hint)?;
+    let old_rule = existing(rule, effective_uid())?;
+    let old_hint = existing(hint, effective_uid())?;
     if let Some(text) = old_rule.as_deref() {
         let (before, after) = TEMPLATE.split_once("@ACCOUNT@").unwrap();
         let owner = text
@@ -209,6 +172,7 @@ fn apply(rule: &Path, hint: &Path, name: &str, grant: Option<u32>) -> io::Result
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::os::unix::fs::MetadataExt;
 
     #[test]
     fn admin_commands_require_one_named_user() {

@@ -143,7 +143,7 @@ fn inspect(event: &Path) -> Option<(PathBuf, String, String, Node)> {
 
 // FNV-1a keeps identifiers compact and stable across Rust releases. It is not
 // authentication. Ambiguity must be checked against all connected devices.
-fn fingerprint(value: &str) -> String {
+pub(super) fn fingerprint(value: &str) -> String {
     let hash = value.bytes().fold(0xcbf29ce484222325_u64, |hash, byte| {
         (hash ^ u64::from(byte)).wrapping_mul(0x100000001b3)
     });
@@ -165,18 +165,22 @@ fn product(path: &Path) -> Option<String> {
     Some(format!("{vendor:04x}:{model:04x}"))
 }
 
+pub(super) fn usb_root(path: &Path) -> Option<&Path> {
+    path.ancestors().find(|p| {
+        p.file_name()
+            .and_then(|s| s.to_str())
+            .and_then(|s| s.strip_prefix("usb")?.parse::<u32>().ok())
+            .is_some()
+    })
+}
+
 fn usb_identity(hid: &Path, input: &Path) -> Option<(PathBuf, String)> {
     let usb = hid.ancestors().find(|p| p.join("idVendor").is_file())?;
     let model = product(usb)?;
 
     // Include the physical port even for keyboards with a serial: duplicate
     // vendor serials must be independent when plugged in at the same time.
-    let root = usb.ancestors().find(|p| {
-        p.file_name()
-            .and_then(|s| s.to_str())
-            .and_then(|s| s.strip_prefix("usb")?.parse::<u32>().ok())
-            .is_some()
-    })?;
+    let root = usb_root(usb)?;
     let controller = root.parent()?.to_str()?;
     let ports = attr(usb, "devpath")?;
     if !ports.split('.').all(|s| s.parse::<u32>().is_ok()) {

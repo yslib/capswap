@@ -12,7 +12,7 @@ type Pair = [u32; 2];
 const NORMAL: Pair = [58, 29];
 const SWAPPED: Pair = [29, 58];
 
-fn scancodes(scan: &Scan) -> Pair {
+pub(super) fn scancodes(scan: &Scan) -> Pair {
     match scan {
         Scan::AtTranslated => [0x3a, 0x1d],
         Scan::AtRaw => [0x58, 0x14],
@@ -132,13 +132,12 @@ pub(crate) fn inspect(nodes: &[Node]) -> Result<Mapping> {
     combined.ok_or_else(|| Error::new(ErrorKind::NotFound, "no keyboard nodes"))
 }
 
-pub(crate) fn change(
-    nodes: &[Node],
+pub(super) fn change<'a>(
+    nodes: impl Iterator<Item = &'a Node>,
     enabled: bool,
     persist: impl FnOnce() -> Result<()>,
 ) -> Result<()> {
     let mut devices = nodes
-        .iter()
         .map(|node| Device::open(node, true))
         .collect::<Result<Vec<_>>>()?;
     apply(&mut devices, enabled, persist)

@@ -1,14 +1,19 @@
 //! The presenter translates verified live state and user intent for the tray.
+mod link;
 mod slint_view;
 
 use crate::app::{Application, Snapshot};
-use crate::model::{Action, Authorization, Backend, Keyboard, Mapping, Mode, Operation};
+use crate::model::{
+    Action, Authorization, Backend, Keyboard, LinkingCapability, Mapping, Mode, Operation,
+};
+use link::{Group, Session};
 use std::io;
 use std::time::{Duration, Instant};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Row {
     id: String,
+    instance: String,
     label: String,
     detail: String,
     /// None renders as plain text. Never draw an unchecked switch for an
@@ -17,11 +22,21 @@ struct Row {
     restart_required: bool,
 }
 
+impl Row {
+    fn editable(&self) -> bool {
+        self.checked.is_some() && !self.restart_required
+    }
+}
+
 #[derive(Default, Debug, PartialEq, Eq)]
 struct Panel {
     rows: Vec<Row>,
     notice: String,
     offer_verification: bool,
+    switchable: bool,
+    can_link: bool,
+    choosing: bool,
+    group: Option<Group>,
 }
 
 enum Event {
@@ -29,11 +44,19 @@ enum Event {
     Refresh,
     Toggle(String),
     Verify,
+    Link,
+    Unlink,
+    Cancel,
+    Choose(bool),
+    ToggleAll,
+    Retry,
+    Details,
 }
 
 struct Presenter<B, A> {
     app: Application<B, A>,
     panel: Panel,
+    link: Session,
     error: Option<(Instant, String)>,
 }
 
@@ -54,7 +77,9 @@ fn rows(devices: &[Keyboard]) -> Vec<Row> {
                 Mapping::Mixed => "mixed",
                 Mapping::Unknown(reason) => reason.as_str(),
                 _ if keyboard.restart_required => "",
-                _ if checked != Some(keyboard.configured) => "differs from saved",
+                _ if keyboard.configured.is_some() && checked != keyboard.configured => {
+                    "differs from saved"
+                }
                 _ => "",
             };
             let mut detail = match (duplicate, note.is_empty()) {
@@ -66,14 +91,15 @@ fn rows(devices: &[Keyboard]) -> Vec<Row> {
                 if !detail.is_empty() {
                     detail.push_str(" · ");
                 }
-                detail.push_str(if keyboard.configured {
-                    "Restart required to turn on"
-                } else {
-                    "Restart required to turn off"
+                detail.push_str(match keyboard.configured {
+                    Some(true) => "Restart required to turn on",
+                    Some(false) => "Restart required to turn off",
+                    None => "Restart required",
                 });
             }
             Row {
                 id: keyboard.id.clone(),
+                instance: keyboard.instance.clone(),
                 label: keyboard.name.clone(),
                 detail,
                 checked,
@@ -88,34 +114,99 @@ impl<B: Backend, A: Authorization> Presenter<B, A> {
         Self {
             app,
             panel: Panel::default(),
+            link: Session::default(),
             error: None,
         }
     }
 
     fn refresh(&mut self) -> io::Result<Panel> {
-        Ok(match self.app.snapshot()? {
-            Snapshot::Applying => Panel::notice("Waiting for the keyboard change…"),
-            Snapshot::Verifying => Panel::notice("Verifying live keyboard state…"),
-            Snapshot::Ready { devices, .. } if devices.is_empty() => {
-                Panel::notice("No keyboards detected")
-            }
+        let (devices, offer_verification) = match self.app.snapshot()? {
+            Snapshot::Applying => return Ok(Panel::notice("Waiting for the keyboard change…")),
+            Snapshot::Verifying => return Ok(Panel::notice("Verifying live keyboard state…")),
             Snapshot::Ready {
                 devices,
                 offer_verification,
-            } => Panel {
-                rows: rows(&devices),
-                notice: self.app.warning().unwrap_or_default().to_owned(),
-                offer_verification,
-            },
+            } => (devices, offer_verification),
+        };
+        let rows = rows(&devices);
+        let capability = self.app.link_capability();
+        let switchable = capability == LinkingCapability::Switchable;
+        let can_link = switchable && rows.iter().all(Row::editable);
+        if !can_link || rows != self.panel.rows {
+            // Never apply an unanswered choice to a different inventory.
+            self.link.choosing = false;
+        }
+        if let Some(target) = self.link.pending.take() {
+            self.link.target = Some(target);
+        }
+        if let Some((id, target)) = self.link.arrival(&rows) {
+            self.app
+                .execute(Operation::Update(Action::Set(target), id), Mode::Background)?;
+            return Ok(Panel::notice("Applying the linked setting…"));
+        }
+        let group = (self.link.target.is_some() || capability == LinkingCapability::LinkedOnly)
+            .then(|| Group::new(&rows, self.link.target, self.link.expanded));
+        let notice = if rows.is_empty() && group.is_none() && !self.link.choosing {
+            "No keyboards detected"
+        } else {
+            self.app.warning().unwrap_or_default()
+        };
+        Ok(Panel {
+            rows,
+            notice: notice.to_owned(),
+            offer_verification,
+            switchable,
+            can_link,
+            choosing: self.link.choosing,
+            group,
         })
     }
 
+    fn set_all(&mut self, target: bool) -> io::Result<()> {
+        self.link.choosing = false;
+        if self.panel.rows.is_empty() {
+            self.link.start(target, &[]);
+            return Ok(());
+        }
+        self.app
+            .execute(Operation::All(Action::Set(target)), Mode::Background)?;
+        if self.panel.switchable {
+            self.link.submitted(target, &self.panel.rows);
+        }
+        Ok(())
+    }
+
     fn respond(&mut self, event: Event) -> io::Result<()> {
+        let panel = &self.panel;
         match event {
             Event::Open => self.app.panel_opened(),
-            Event::Verify if self.panel.offer_verification => self.app.verify()?,
-            Event::Toggle(id) => {
-                if let Some(row) = self.panel.rows.iter().find(|row| row.id == id)
+            Event::Verify if panel.offer_verification => self.app.verify()?,
+            Event::Unlink if panel.switchable => self.link = Session::default(),
+            Event::Link if panel.can_link && panel.group.is_none() => {
+                if let Some(target) = link::common(&panel.rows) {
+                    self.link.start(target, &panel.rows);
+                } else {
+                    self.link.choosing = true;
+                }
+            }
+            Event::Cancel => self.link.choosing = false,
+            Event::Choose(target) if panel.choosing => self.set_all(target)?,
+            Event::Details if panel.group.is_some() => self.link.expanded = !self.link.expanded,
+            Event::Retry => {
+                if let Some(target) = panel.group.as_ref().and_then(|g| g.retry) {
+                    self.set_all(target)?;
+                }
+            }
+            Event::ToggleAll => {
+                if let Some(group) = &panel.group
+                    && !group.restart_required
+                    && let Some(value) = group.checked
+                {
+                    self.set_all(!value)?;
+                }
+            }
+            Event::Toggle(id) if panel.group.is_none() && !panel.choosing => {
+                if let Some(row) = panel.rows.iter().find(|row| row.id == id)
                     && !row.restart_required
                     && let Some(value) = row.checked
                 {
@@ -135,6 +226,7 @@ impl<B: Backend, A: Authorization> Presenter<B, A> {
             self.error = self.respond(event).err().map(|e| (now, e.to_string()));
         }
         let mut panel = self.refresh().unwrap_or_else(|e| {
+            self.link.pending = None;
             self.error = Some((now, e.to_string()));
             Panel::default()
         });

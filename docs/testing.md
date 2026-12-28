@@ -17,10 +17,11 @@ Run `cargo test --locked --workspace` on each target with a native toolchain. Th
 
 Build as a normal user with `cargo xtask package`. Use the exact artifact path from the output.
 
-1. Run `pacman -Qip FILE` and `bsdtar -tvf FILE`. Expect one root-owned executable at `usr/bin/capswap`, the two licenses, udev rule, polkit action, desktop file and icon. The package should contain no `etc/`, local usernames, authorization grants or install script.
-2. Check that desktop, policy and udev paths match `/usr/bin/capswap` and have no build paths. Verify the action requires `__manage` as its first argument. Check the package conflicts with the retired `capswap-cli` package.
+1. Run `pacman -Qip FILE` and `bsdtar -tvf FILE`. Expect one root-owned executable at `usr/bin/capswap`, the two licenses, polkit action, desktop file and icon. The package should contain no udev rules, `etc/`, local usernames, authorization grants or install script.
+2. Check that desktop and policy paths match `/usr/bin/capswap` and have no build paths. Verify the action requires `__manage` as its first argument. Check the package conflicts with the retired `capswap-cli` package.
 3. Extract `usr/bin/capswap` from the package into a temporary directory. Check the extracted file with `readelf -d usr/bin/capswap` for `RELR`, `RELRSZ` and `RELRENT`. Run `usr/bin/capswap --version` there. Compare its byte size with the generic staged binary from the same toolchain.
-4. For an upgrade test, save the output of `capswap status` and check it again after installing a rebuilt package with pacman and restarting the tray. Previously enabled mappings and an explicit local grant should remain.
+4. For upgrades from 0.1.0-4 or earlier, quit the old tray and record the old SAVED column. Check that pacman retires `/usr/lib/udev/rules.d/90-capswap.rules`. An old `/etc/capswap/enabled` should remain untouched. Expect SAVED off until native rules exist, even if LIVE remains on. Reissue `capswap on ID` for each desired swap and confirm both columns. Verify the local authorization grant still works.
+5. Upgrade again with native rules in place. Check that the rule contents, live maps and local grant survive. Restart the tray and verify it starts in independent mode.
 
 ## Check authorization without changing mappings
 
@@ -45,5 +46,13 @@ Do this when ready to test on actual hardware. Keep an alternate input method av
 1. Record initial keymaps. Start with both pairs normal and release both keys before switching.
 2. Run `sudo ./target/release/capswap on internal`. Verify LIVE and SAVED both read on. Physical Caps Lock should act as Ctrl in a shortcut. Left Ctrl should toggle Caps Lock. Right Ctrl and the external keyboard should keep their behavior.
 3. Toggle back using the tray. Verify the CLI and tray agree. Repeat with two same-model keyboards on different ports. Check that a change on one leaves the other alone.
-4. For boot and hotplug tests, install the package. Enable only the target keyboard. Quit the tray, reconnect on the same port and check status. Reboot and test at the ordinary login screen and a VT, allowing for any other remapper started during boot.
-5. Restore each keyboard that started normal with `sudo capswap off ID` or the same command using the checkout binary. Verify LIVE off before resuming any previous remapper. Inspect udev errors with `journalctl -b -u systemd-udevd` if replay failed.
+4. For boot and hotplug tests, enable only the target keyboard. Check `/etc/udev/rules.d/90-capswap-*.rules` for the matching properties, both scan codes and the keyboard builtin. There should be no command launching capswap. Quit the tray and reconnect both keyboards in reverse order on the same ports. Check SAVED and LIVE. Reboot and test at the ordinary login screen and a VT, allowing for other remappers started during boot.
+5. Restore each keyboard that started normal with `sudo capswap off ID` or the same command using the checkout binary. Verify LIVE off before resuming any previous remapper. Inspect udev errors with `journalctl -b -u systemd-udevd` if the native mapping failed.
+
+## Linking with two keyboards
+
+1. Record both original mappings. Set one keyboard on and the other off. Check that `capswap switch --all` refuses the mixed group and both readings stay unchanged.
+2. Choose **Linked**, then **Cancel**. Verify independent switches and unchanged native rules. Repeat and choose **All on**. Expect one authorization at most and one group switch. Expand the details and check both readings against `capswap status`.
+3. Select **Independent**. Both switches should still be on. Compare the rule contents and timestamps before and after unlinking. Relink while both agree and confirm that this also leaves the rules alone.
+4. Disconnect one keyboard, turn the group off, close the panel and reconnect. Confirm that the arrival follows the target with the tray running. With a local grant this needs no prompt. After a denial or an external change, check for a discrepancy and no repeated prompts. Use **Reapply to all** once both devices are verified.
+5. Quit and restart the tray. Check that the mode is independent and the mappings have stayed as last applied. Try `capswap on --all` and `capswap off --all` from a separate terminal. Neither command should enable tray linking. Restore the recorded mappings individually.

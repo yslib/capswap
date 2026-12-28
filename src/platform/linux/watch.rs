@@ -44,13 +44,18 @@ fn encode(devices: &[Keyboard]) -> String {
                 _ => String::new(),
             };
             format!(
-                "{} {} {} {} {}|{}",
+                "{} {} {} {} {}|{}|{}",
                 k.id,
                 k.mapping.label(),
-                k.configured,
+                match k.configured {
+                    Some(true) => "true",
+                    Some(false) => "false",
+                    None => "unknown",
+                },
                 k.ambiguous,
                 clean(&k.name),
-                reason
+                reason,
+                clean(&k.instance),
             )
         })
         .collect::<Vec<_>>()
@@ -68,6 +73,7 @@ fn decode(line: &str) -> io::Result<Vec<Keyboard>> {
         .map(|item| {
             // Older installed helpers sent names without a diagnostic suffix.
             let (item, reason) = item.split_once('|').unwrap_or((item, ""));
+            let (reason, instance) = reason.split_once('|').unwrap_or((reason, ""));
             let mut fields = item.splitn(5, ' ');
             let id = fields.next().ok_or_else(invalid)?.to_owned();
             let mapping = match fields.next() {
@@ -82,11 +88,12 @@ fn decode(line: &str) -> io::Result<Vec<Keyboard>> {
                 }),
                 _ => return Err(invalid()),
             };
-            let configured = fields
-                .next()
-                .ok_or_else(invalid)?
-                .parse()
-                .map_err(|_| invalid())?;
+            let configured = match fields.next() {
+                Some("true") => Some(true),
+                Some("false") => Some(false),
+                Some("unknown") => None,
+                _ => return Err(invalid()),
+            };
             let ambiguous = fields
                 .next()
                 .ok_or_else(invalid)?
@@ -94,6 +101,11 @@ fn decode(line: &str) -> io::Result<Vec<Keyboard>> {
                 .map_err(|_| invalid())?;
             let name = fields.next().ok_or_else(invalid)?.to_owned();
             Ok(Keyboard {
+                instance: if instance.is_empty() {
+                    id.clone()
+                } else {
+                    instance.into()
+                },
                 id,
                 name,
                 configured,
@@ -195,9 +207,10 @@ mod tests {
     fn snapshot_round_trip_and_untrusted_names() {
         let mut row = Keyboard {
             id: "usb:a".into(),
+            instance: "input37".into(),
             name: "Foo\nBar\tKeyboard".into(),
             mapping: Mapping::Swapped,
-            configured: false,
+            configured: Some(false),
             ambiguous: false,
             restart_required: false,
         };
@@ -206,8 +219,9 @@ mod tests {
         assert_eq!(decode(&output).unwrap(), [row.clone(), row]);
         let row = Keyboard {
             id: "usb:2".into(),
+            instance: "input39".into(),
             name: "HHKB".into(),
-            configured: false,
+            configured: None,
             mapping: Mapping::Unknown("event7 · Permission denied".into()),
             ambiguous: false,
             restart_required: false,
