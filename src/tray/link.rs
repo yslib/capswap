@@ -66,7 +66,7 @@ pub(super) fn common(rows: &[Row]) -> Option<bool> {
 pub(super) struct Group {
     pub checked: Option<bool>,
     pub detail: String,
-    pub restart_required: bool,
+    pub read_only: bool,
     pub retry: Option<bool>,
     pub expanded: bool,
     pub show_details_button: bool,
@@ -86,16 +86,16 @@ impl Group {
                 } else {
                     row.detail.clone()
                 },
-                restart_required: row.restart_required,
+                read_only: row.read_only,
                 retry: None,
                 expanded: false,
                 show_details_button: false,
             };
         }
         let checked = common(rows);
-        let restart = rows.iter().find(|r| r.restart_required);
+        let blocked = rows.iter().find(|r| r.read_only);
         let divergent = target.filter(|&value| !rows.is_empty() && Some(value) != checked);
-        let detail = if let Some(row) = restart {
+        let detail = if let Some(row) = blocked {
             row.detail.clone()
         } else if let Some(value) = divergent {
             let confirmed = rows.iter().filter(|r| r.checked == Some(value)).count();
@@ -116,7 +116,7 @@ impl Group {
         Self {
             checked,
             detail,
-            restart_required: restart.is_some(),
+            read_only: blocked.is_some(),
             retry: divergent.filter(|_| rows.iter().all(Row::editable)),
             expanded: expanded || divergent.is_some() || checked.is_none(),
             show_details_button: target.is_some() && divergent.is_none() && checked.is_some(),

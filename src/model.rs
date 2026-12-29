@@ -169,6 +169,12 @@ pub(crate) trait Backend {
         LinkingCapability::IndependentOnly
     }
 
+    /// A known live mapping may still be unsafe to edit. A missing saved
+    /// value alone does not imply that on every platform.
+    fn write_block_reason(&self, _keyboard: &Keyboard) -> Option<&'static str> {
+        None
+    }
+
     /// Platform-specific aliases are in addition to exact device IDs.
     fn matches(&self, id: &str, selector: &str) -> bool {
         id == selector

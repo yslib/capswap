@@ -508,6 +508,10 @@ name = "capswap"
 version = "0.1.0"
 dependencies = [
  "libc",
+ "libloading",
+ "objc2 0.6.5",
+ "objc2-core-foundation",
+ "objc2-io-kit",
  "slint",
  "zbus",
 ]
@@ -2614,6 +2618,16 @@ dependencies = [
  "bitflags 2.13.2",
  "block2 0.6.2",
  "objc2 0.6.5",
+ "objc2-core-foundation",
+]
+
+[[package]]
+name = "objc2-io-kit"
+version = "0.3.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "33fafba39597d6dc1fb709123dfa8289d39406734be322956a69f0931c73bb15"
+dependencies = [
+ "libc",
  "objc2-core-foundation",
 ]
 

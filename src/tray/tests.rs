@@ -26,7 +26,7 @@ fn only_known_live_states_render_switches() {
     ];
     devices[2].configured = Some(false);
     devices[5].ambiguous = true;
-    let items = rows(&devices);
+    let items = rows(&devices, |_| None);
     let ticks: Vec<_> = items.iter().map(|r| r.checked).collect();
     assert_eq!(ticks, [None, Some(false), Some(true), None, None, None]);
     assert!(items[0].detail.contains("Permission denied"));
@@ -204,7 +204,7 @@ fn a_deferred_change_keeps_the_live_value_and_rejects_repeat_clicks() {
     presenter.step(Event::Open);
     let row = &presenter.panel.rows[0];
     assert_eq!(row.checked, Some(false));
-    assert!(row.restart_required);
+    assert!(row.read_only);
     assert!(row.detail.contains("Restart required to turn on"));
     presenter.respond(Event::Toggle("system".into())).unwrap();
     assert!(presenter.app.authorization_mut().changes.is_empty());
@@ -357,6 +357,46 @@ fn uniform_link_tracks_attachments_without_repeating_writes_or_fighting_external
 }
 
 #[test]
+fn a_disconnected_keyboard_follows_the_new_target_only_while_linked() {
+    for unlink in [false, true] {
+        let mut p = session(
+            LinkingCapability::Switchable,
+            vec![
+                device("internal", Mapping::Swapped),
+                device("hhkb", Mapping::Swapped),
+            ],
+        );
+        p.step(Event::Link);
+        assert!(p.app.authorization_mut().requests.is_empty());
+        let mut hhkb = p.app.authorization_mut().live.pop().unwrap();
+        p.step(Event::Refresh);
+        p.step(Event::ToggleAll);
+        let helper = p.app.authorization_mut();
+        assert_eq!(helper.requests, [(None, false)]);
+        helper.live[0].mapping = Mapping::Normal;
+        helper.live[0].configured = Some(false);
+        helper.pending = false;
+        p.step(Event::Refresh);
+        assert_eq!(p.link.target, Some(false));
+
+        if unlink {
+            p.step(Event::Unlink);
+        }
+        // The OS applies the HHKB's own saved swap when it reconnects.
+        hhkb.instance = "reconnected".into();
+        p.app.authorization_mut().live.push(hhkb);
+        p.step(Event::Refresh);
+        let requests = &p.app.authorization_mut().requests;
+        if unlink {
+            assert_eq!(*requests, [(None, false)]);
+            assert_eq!(p.panel.rows[1].checked, Some(true));
+        } else {
+            assert_eq!(*requests, [(None, false), (Some("hhkb".into()), false)]);
+        }
+    }
+}
+
+#[test]
 fn empty_link_waits_for_verified_arrivals_and_supports_unlink_while_unverified() {
     let mut p = session(LinkingCapability::Switchable, vec![]);
     p.step(Event::Link);
@@ -479,11 +519,11 @@ fn system_setting_shows_readback_before_and_after_restart_without_a_helper() {
     p.step(Event::Refresh);
     let group = p.panel.group.as_ref().unwrap();
     assert_eq!(group.detail, "differs from saved");
-    assert!(!group.restart_required);
+    assert!(!group.read_only);
     p.step(Event::ToggleAll);
     let group = p.panel.group.as_ref().unwrap();
     assert_eq!(group.checked, Some(false));
-    assert!(group.restart_required);
+    assert!(group.read_only);
     assert_eq!(group.detail, "Restart required to turn on");
     p.step(Event::ToggleAll);
     p.step(Event::Open);
@@ -494,6 +534,47 @@ fn system_setting_shows_readback_before_and_after_restart_without_a_helper() {
     p.step(Event::Refresh);
     let group = p.panel.group.as_ref().unwrap();
     assert_eq!(group.checked, Some(true));
-    assert!(!group.restart_required);
+    assert!(!group.read_only);
     assert_eq!(setting.writes.get(), 1);
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn macos_unavailable_preference_blocks_linking_without_hiding_live_state() {
+    // Use macOS's actual edit policy with simulated snapshots and writes.
+    let mut unavailable = device("external", Mapping::Normal);
+    unavailable.configured = None;
+    let helper = SessionHelper {
+        live: vec![device("internal", Mapping::Normal), unavailable.clone()],
+        ..Default::default()
+    };
+    let mut p = Presenter::new(Application::new(crate::platform::Native, helper));
+    p.step(Event::Open);
+    assert_eq!(p.panel.rows[1].checked, Some(false));
+    assert!(!p.panel.rows[1].editable());
+    assert!(!p.panel.can_link);
+    p.step(Event::Toggle("external".into()));
+    p.step(Event::Link);
+    assert!(p.panel.group.is_none());
+    assert!(p.app.authorization_mut().requests.is_empty());
+
+    p.app.authorization_mut().live.pop();
+    p.step(Event::Refresh);
+    p.step(Event::Link);
+    assert_eq!(p.link.target, Some(false));
+    p.app.authorization_mut().live.push(unavailable);
+    p.step(Event::Refresh);
+    p.step(Event::ToggleAll);
+    assert!(p.app.authorization_mut().requests.is_empty());
+    let helper = p.app.authorization_mut();
+    helper.live[1].mapping = Mapping::Swapped;
+    p.step(Event::Refresh);
+    p.step(Event::Retry);
+    assert!(p.app.authorization_mut().requests.is_empty());
+    p.app.authorization_mut().live[1].configured = Some(true);
+    p.step(Event::Refresh);
+    assert_eq!(
+        p.app.authorization_mut().requests,
+        [(Some("external".into()), false)]
+    );
 }

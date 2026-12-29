@@ -26,7 +26,7 @@ A platform can consume a private command or return a validated `Entry::Restricte
 
 ## Session linking
 
-`Backend::link_capability` defaults to `IndependentOnly`. Linux offers `Switchable`. `SystemWide` reports `LinkedOnly`. The tray shows one system setting with its own live diagnostic and no mode selector or hotplug session.
+`Backend::link_capability` defaults to `IndependentOnly`. Linux and macOS offer `Switchable`. `SystemWide` reports `LinkedOnly`. The tray shows one system setting with its own live diagnostic and no mode selector or hotplug session.
 
 The tray owns the link target and the set of observed attachments. They live only in the presenter. Linking adopts a unanimous live value without writing. For differing verified values or an empty inventory, the user chooses a target or cancels. An empty inventory needs no write. If a batch is needed, the session adopts the new target on the first ready snapshot after success. Unlinking discards the session without touching the devices. A separate CLI process can change the mappings but has no access to this session.
 
@@ -34,13 +34,23 @@ While linked, a new verified attachment that disagrees with the target gets one 
 
 ## Adding a platform
 
-Select the native implementation in [platform/mod.rs](../src/platform/mod.rs). Keep construction and `link_capability` free of device and desktop access so help works without either. Windows and macOS still use the [unsupported placeholder](../src/platform/unsupported.rs).
+Select the native implementation in [platform/mod.rs](../src/platform/mod.rs). Keep construction and `link_capability` free of device and desktop access so help works without either. Windows still uses the [unsupported placeholder](../src/platform/unsupported.rs).
 
 - **One native setting.** Implement [`SystemSetting`](../src/platform/system_wide.rs) and use `SystemWide<S>` as the backend. `read` reports the saved value, live mapping and pending restart. In `update`, acquire native write access, call `resolve(live)?` once under that protection, preserve unrelated settings and return the actual result. The adapter exposes a single `system` ID. Omitted ID, that ID and `--all` reach the same transaction. An unrelated ID never opens a transaction.
 - **Per-device settings.** Implement `Backend` directly. Re-enumerate under the write lock and use `Target::select` and `Action::resolve` there. Choose `Switchable` only if a batch can be applied as one request.
 - **Authorization.** Choose `Direct` for fast, local calls. Supply `Authorization` for elevation or background work, including `pending` for asynchronous writes. Return `Verification::Local { can_verify: true }` only if `verify` can start a separate reader. The button appears only for unknown local readings.
 
 Return `ApplyResult::RestartRequired` for a deferred change. Subsequent snapshots must set `restart_required` while that change is pending. Keep the saved target and observed mapping separate. The CLI reports both values, and the tray disables the switch while showing the observed position and the target after restart. A mismatch alone does not establish a pending restart. Linux verifies changes immediately and never sets this flag.
+
+## macOS HID services
+
+The [macOS backend](../src/platform/macos/mod.rs) selects primary HID keyboard services. This excludes media interfaces on composite keyboards that also declare the keyboard usage. The registry ID distinguishes attachments and the CLI ID selects a connected keyboard. Neither determines where macOS saves the swap.
+
+[Native preference lookup](../src/platform/macos/saved.rs) dynamically loads the private MachineSettings symbols `ModifierMappingKey` and `createKeyForKeyboard` used by KeyboardSettings. It accepts only the expected `com.apple.keyboard.modifiermapping` namespace. The system chooses the suffix, which can be shared by keyboards on different ports. Unavailable keys and collisions block writes. The [Core Foundation preferences API](https://developer.apple.com/documentation/corefoundation/cfpreferencessetvalue%28_%3A_%3A_%3A_%3A_%3A%29) reads and writes the current user's global, current-host domain. Removing the last pair removes that preference. macOS handles reapplication.
+
+[IOKit](../src/platform/macos/hid.rs) reads and writes the service's `HIDKeyboardModifierMappingPairs`. Apple's [HID filter](https://github.com/apple-oss-distributions/IOHIDFamily/blob/main/IOHIDEventSystemPlugIns/IOHIDKeyboardFilter.mm#L1566-L1576) applies `UserKeyMapping` afterwards, so an existing assignment of either source there blocks a second remap. Capswap never writes that property.
+
+The CLI and tray lock the running executable for the transaction. This coordinates processes using the same binary without creating files. Preflight both layers for every target, preserving each layer's unrelated assignments independently. Apply and verify live changes before saving. Synchronize and read back each preference, then verify all targets again. On failure, reverse attempted writes when their values still match. Other tools can race these checks. No atomic commit spans IOKit and CFPreferences.
 
 ## Linux authorization
 

@@ -66,6 +66,10 @@ impl<B: Backend, A: Authorization> Application<B, A> {
         self.backend.link_capability()
     }
 
+    pub fn write_block_reason(&self, keyboard: &Keyboard) -> Option<&'static str> {
+        self.backend.write_block_reason(keyboard)
+    }
+
     pub fn warning(&self) -> Option<&'static str> {
         self.backend.warning()
     }

@@ -1,5 +1,7 @@
 //! Read-only input discovery. Group by live physical parent, never by preference ID:
 //! two different keyboards may claim the same serial number.
+pub(super) use super::super::fingerprint;
+use super::super::usable_serial;
 use std::collections::BTreeMap;
 use std::fs;
 use std::io;
@@ -141,22 +143,8 @@ fn inspect(event: &Path) -> Option<(PathBuf, String, String, Node)> {
     Some((parent, id, name, node))
 }
 
-// FNV-1a keeps identifiers compact and stable across Rust releases. It is not
-// authentication. Ambiguity must be checked against all connected devices.
-pub(super) fn fingerprint(value: &str) -> String {
-    let hash = value.bytes().fold(0xcbf29ce484222325_u64, |hash, byte| {
-        (hash ^ u64::from(byte)).wrapping_mul(0x100000001b3)
-    });
-    format!("{hash:016x}")
-}
-
 fn serial(path: &Path, key: &str) -> Option<String> {
-    attr(path, key).filter(|s| {
-        !matches!(
-            s.to_ascii_lowercase().as_str(),
-            "noserial" | "unknown" | "none"
-        ) && s.chars().any(|c| !matches!(c, '0' | ':' | '-'))
-    })
+    attr(path, key).filter(|s| usable_serial(s))
 }
 
 fn product(path: &Path) -> Option<String> {

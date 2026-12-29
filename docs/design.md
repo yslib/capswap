@@ -1,6 +1,6 @@
 # Capswap 设计与开发指南
 
-本文说明 Capswap 的键盘识别、映射读写、托盘联动和授权机制，并列出开发与验收入口。Linux 提供完整的键盘后端，Windows 和 macOS 目前只有接口。
+本文说明 Capswap 的键盘识别、映射读写、托盘联动和授权机制，并列出开发与验收入口。Linux 和 macOS 支持逐键盘操作，Windows 目前只有接口。
 
 [安装和使用](usage.md) · [英文架构概览](architecture.md) · [硬件验收](testing.md) · [修改入口与验证](#修改入口与验证)
 
@@ -12,7 +12,7 @@ Capswap 只交换物理 Caps Lock 和左 Ctrl，右 Ctrl 保持原样。典型�
 
 1. **显示可信。** 开关表示刚从设备读回的映射。读不到、存在歧义或映射异常时，显示原因，不能把未知画成关闭。
 2. **同时在线的键盘可独立操作。** 无法区分时拒绝写入。换端口后允许出现新 ID，也接受同型号替换设备继承同一端口的配置。
-3. **键位交给系统持久化。** 正常启动和热插拔不依赖登录、桌面、托盘或常驻的 capswap 服务。固件和早期磁盘解锁界面不在保证范围内。
+3. **键位交给系统持久化。** Linux 通过 udev 在启动或热插拔时恢复。macOS 使用当前用户在本机的系统修饰键偏好，由系统在登录或重连时应用。Capswap 不维护自己的持久化配置，退出托盘后设置仍然保留。固件和早期磁盘解锁界面不在保证范围内。
 4. **联动只属于当前托盘进程。** 解除联动保留当前键位。每次启动都从独立模式读取当前映射。
 5. **保持交付简单。** CLI、Slint 托盘和受限提权入口共用一个二进制。安装、升级和卸载由包管理器负责。
 
@@ -20,11 +20,11 @@ Capswap 只交换物理 Caps Lock 和左 Ctrl，右 Ctrl 保持原样。典型�
 
 | 问题 | 数据来源 | 生命周期 | 谁可以改变它 |
 | --- | --- | --- | --- |
-| 此刻这两个键映射到什么 | `Keyboard.mapping`，CLI 的 `LIVE` | 当前内核设备实例 | 驱动、udev、capswap 或其他改键工具 |
-| 下次设备初始化时是否请求交换 | `Keyboard.configured`，CLI 的 `SAVED` | Linux 上的原生 udev 规则 | 显式设置、联动产生的设置或管理员修改规则 |
+| 此刻这两个键映射到什么 | `Keyboard.mapping`，CLI 的 `LIVE` | 当前设备或 HID 服务实例 | 驱动、udev、capswap 或其他改键工具 |
+| 下次设备初始化时是否请求交换 | `Keyboard.configured`，CLI 的 `SAVED` | Linux 的 udev 规则或 macOS 的系统修饰键偏好 | 显式设置、联动产生的设置或管理员修改规则 |
 | 新接入的键盘应该跟随哪个值 | `Session.target` | 单个托盘进程 | 用户建立联动、改变联动目标或解除联动 |
 
-三者允许暂时不同。`SAVED=on` 只说明当前设备有可识别的规则，不能证明规则已经执行。`LIVE` 反映物理设备的内核键位，keyd、桌面 XKB 或应用仍可能再次转换。检测到 keyd 虚拟键盘时仅提示，不接管其服务和配置。
+三者允许暂时不同。`SAVED=on` 只说明当前设备有已保存的交换偏好，不能证明它已经生效。Linux 上 `LIVE` 反映物理设备的内核键位，keyd、桌面 XKB 或应用仍可能再次转换。检测到 keyd 虚拟键盘时仅提示，不接管其服务和配置。
 
 | 读回结果 | CLI | 托盘与写入策略 |
 | --- | --- | --- |
@@ -55,7 +55,7 @@ Capswap 只交换物理 Caps Lock 和左 Ctrl，右 Ctrl 保持原样。典型�
 | 操作 | 作用范围 | 决策位置 |
 | --- | --- | --- |
 | `list`、`status [ID]` | 全部或唯一匹配的键盘 | 只读。无匹配或多重匹配的指定 ID 报错 |
-| `on`、`off`、`switch` 加 ID | 一把键盘 | 精确匹配 ID。Linux 的 `internal` 只匹配 i8042 |
+| `on`、`off`、`switch` 加 ID | 一把键盘 | 精确匹配 ID。`internal` 在 Linux 匹配 i8042，在 macOS 匹配内置键盘 |
 | 写命令省略 ID | 恰好一把已识别键盘 | 零把或多把都报错 |
 | `on --all`、`off --all` | 执行时已识别的全部键盘 | 一次授权，统一预检和写入。空集合报错 |
 | `switch --all` | 同上 | 仅当所有实时值已知且相同时取反，混合状态要求明确选开或关 |
@@ -68,7 +68,7 @@ CLI 查询以制表符分隔，列顺序为 `ID`、`SAVED`、`LIVE`、`KEYBOARD`
 
 ## 联动交互
 
-[link.rs](../src/tray/link.rs) 中的 `Session` 只保存待选状态、是否展开、当前目标、待确认目标和已见连接实例。没有联动前键位的副本。Linux 后端始终按键盘操作，由托盘把多个操作约束到同一目标。
+[link.rs](../src/tray/link.rs) 中的 `Session` 只保存待选状态、是否展开、当前目标、待确认目标和已见连接实例。没有联动前键位的副本。Linux 和 macOS 后端始终按键盘操作，由托盘把多个操作约束到同一目标。
 
 | 当前情形 | 用户动作或事件 | 结果 |
 | --- | --- | --- |
@@ -88,8 +88,20 @@ CLI 查询以制表符分隔，列顺序为 `ID`、`SAVED`、`LIVE`、`KEYBOARD`
 
 假设内置键盘已交换，HHKB 未交换。选择 Linked 后点 All on，两把键盘的读数都变为 on，HHKB 获得自己的原生规则。此时拔掉 HHKB，保持 Linked 模式，关闭 All keyboards 下的交换开关。只有在线的内置键盘恢复正常。接下来有两种结果。
 
-- 托盘仍联动时插回 HHKB，udev 通常先按它自己的规则交换。托盘观察到新实例后再请求关闭，成功后删除这把键盘的规则。这个过程可能存在短暂差异。
+- 托盘仍联动时插回 HHKB，系统可能先按这把键盘自己的设置恢复交换。托盘观察到新实例后，若实时值仍为 on，就请求关闭交换，同时更新 macOS 修饰键偏好或删除 Linux 的交换规则。这个过程可能存在短暂差异。
 - 先解除联动或退出托盘，再插回 HHKB，它仍沿用上次保存的交换规则。联动操作只更改执行时在线的键盘。
+
+## macOS 后端
+
+[hid.rs](../src/platform/macos/hid.rs) 用 IOKit 枚举主用途为键盘的服务（Usage Page 1、Usage 6），跳过已标记的虚拟设备和复合键盘的多媒体接口。内置键盘用型号，外接键盘用型号和位置，缺少位置时尝试序列号摘要。注册表 ID 用于识别重连，也用于没有稳定标识的 `session:` 选择器。CLI 的设备 ID 只用于定位当前连接。
+
+**系统负责保存。** [saved.rs](../src/platform/macos/saved.rs) 调用系统设置使用的 MachineSettings 私有接口 `createKeyForKeyboard`，取得 `com.apple.keyboard.modifiermapping` 下的键盘偏好键。通过 [CFPreferences](https://developer.apple.com/documentation/corefoundation/cfpreferencessetvalue%28_%3A_%3A_%3A_%3A_%3A%29) 读写当前用户、当前主机的全局偏好。系统可能给不同端口上的同型号键盘分配同一个偏好键。两个在线设备的 ID 或偏好键冲突时拒绝写入。无法取得原生偏好键时，`SAVED` 显示 `unknown`，不推测键名。macOS 负责在登录和重连时恢复键位。Capswap 不写自有配置文件，不注册登录项。只有当前托盘会话启用联动时，Capswap 才会在重连后按联动目标调整键位。
+
+尚未设置过修饰键时，`SAVED` 为 `off`，可以直接操作。如果系统偏好无法读取，或其中已有这两个键的自定义映射，托盘仍显示能读到的实时值，但禁用该键盘的开关和涉及它的批量操作。联动期间新接入的键盘会等到可编辑时才判断是否跟随。
+
+**实时映射。** 通过 `IOHIDServiceClient` 读写每个键盘服务的 `HIDKeyboardModifierMappingPairs`。Caps Lock 和左 Ctrl 的 HID 值分别为 `0x700000039` 和 `0x7000000e0`。保留右 Ctrl 等其他源键的原始字典。Apple 的 [HID 过滤器](https://github.com/apple-oss-distributions/IOHIDFamily/blob/main/IOHIDEventSystemPlugIns/IOHIDKeyboardFilter.mm#L1566-L1576) 在修饰键映射之后应用 `UserKeyMapping`。若该属性另行改动了这两个源键中的任何一个，报告冲突并拒绝叠加交换。
+
+[写入流程](../src/platform/macos/mod.rs) 对当前可执行文件加咨询锁，串行化同一安装的写操作。重新枚举并预检所有目标的实时映射和系统偏好，分别保留两者的无关条目。先写入并核实实时值，再同步并读回系统偏好。关闭交换后若不再有其他条目，就删除该键盘的系统偏好键。失败时反向尝试恢复两层原值，跳过其他程序已改动的映射。IOKit 和 CFPreferences 之间没有原子提交保证。
 
 ## Linux 后端
 
@@ -171,7 +183,7 @@ CLI 查询以制表符分隔，列顺序为 `ID`、`SAVED`、`LIVE`、`KEYBOARD`
 | 能力 | 前端行为 | 后端责任 |
 | --- | --- | --- |
 | `IndependentOnly` | 逐把显示，不提供联动入口 | 默认能力。实现 `Backend`，对不支持的批量请求明确报错 |
-| `Switchable` | 可在独立和联动间切换 | Linux 使用。`Backend::update` 在一次事务中处理一个或全部目标，联动策略留在托盘 |
+| `Switchable` | 可在独立和联动间切换 | Linux 和 macOS 使用。`Backend::update` 在一次事务中处理一个或全部目标，联动策略留在托盘 |
 | `LinkedOnly` | 固定显示一个共享开关或诊断 | 用 `SystemWide<S>` 包装一个系统设置，无需枚举物理键盘或跟踪热插拔 |
 
 ### 接入一个系统级设置
@@ -187,7 +199,7 @@ CLI 查询以制表符分隔，列顺序为 `ID`、`SAVED`、`LIVE`、`KEYBOARD`
 
 快速、无需弹窗的本地操作可直接使用 `Direct`。需要提权或异步执行时，实现 `Authorization`，后台写入用 `pending` 报告进度。仅在支持额外的只读验证时返回 `Verification::Local { can_verify: true }` 并实现 `verify`。否则未知值只显示原因。桌面初始化分别放入 `Platform::prepare_tray` 和 `Platform::tray_created`。Linux 在创建图标前等待托盘宿主，创建后、窗口显示前设置 XDG 应用 ID。
 
-Windows 和 macOS 目前仍使用 [unsupported.rs](../src/platform/unsupported.rs)，不会实际改键。若 Windows 使用机器级注册表映射，可接入 `SystemWide`。macOS 先核实原生设置的作用范围、读回行为和持久化方式，再选择全局或逐设备后端。
+Windows 目前仍使用 [unsupported.rs](../src/platform/unsupported.rs)，不会实际改键。若 Windows 使用机器级注册表映射，可接入 `SystemWide`。
 
 ## Arch Linux 打包与安装
 
@@ -222,4 +234,4 @@ sudo ./target/release/capswap status
 
 没有外接键盘时，x86_64 Arch 用户可用普通账户运行 [`bash tests/linux-vm.sh`](testing.md#two-usb-keyboards-without-extra-hardware)。它在临时虚拟机中用 Linux 驱动和 systemd-udevd 测试 AT 键盘、两把同型号同序列号的 USB 键盘、重连与回滚。测试不会把主机键盘传入虚拟机。
 
-涉及设备、权限或打包的变更，按 [Linux 验收清单](testing.md) 分别验证模拟测试、真实键盘和实际桌面。特别检查关闭托盘后重新插拔、普通登录界面、VT、KVM 切换及相同型号键盘的独立性。记录哪些场景用模拟设备完成，哪些在真机上通过。
+涉及设备、权限或打包的变更，按 [各平台验收清单](testing.md) 分别验证模拟测试、真实键盘和实际桌面。特别检查关闭托盘后重新插拔、普通登录界面、VT、KVM 切换及相同型号键盘的独立性。记录哪些场景用模拟设备完成，哪些在真机上通过。

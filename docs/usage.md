@@ -2,7 +2,25 @@
 
 <a href="https://slint.dev/"><img alt="Made with Slint" src="https://raw.githubusercontent.com/slint-ui/slint/v1.19.1/logo/MadeWithSlint-logo-whitebg.png" width="106"></a>
 
-[Install on Arch Linux](#install-on-arch-linux) · [Authorization](#authorization) · [Tray](#tray) · [Command line](#command-line) · [Uninstall](#uninstall)
+[macOS](#macos) · [Arch Linux](#install-on-arch-linux) · [Linux authorization](#authorization) · [Tray](#tray) · [Command line](#command-line) · [Uninstall on Linux](#uninstall)
+
+## macOS
+
+Build on a Mac with the Xcode Command Line Tools and Rust 1.95 or newer. From the repository root, run the following commands as your usual login user.
+
+```sh
+cargo build --release --locked
+./target/release/capswap list
+./target/release/capswap tray
+```
+
+Click the double arrow in the menu bar for individual switches or **Linked** mode. To use the CLI examples below, substitute `./target/release/capswap` for `capswap` or put the binary on your PATH. Use the exact ID from `list`, or `internal` for a built-in keyboard. The commands `list` and `status` only read state.
+
+- **SAVED** reads the [macOS Modifier Keys preference](https://support.apple.com/guide/mac-help/change-the-behavior-of-the-modifier-keys-mchlp1011/mac) for the current user and Mac. macOS handles login and reconnection. Capswap has no settings file, login item or restore process.
+- **LIVE** reads the active HID modifier mapping. Capswap changes only Caps Lock and Left Control. The System Settings panel can group both Control keys together. A conflicting `hidutil` swap produces a diagnostic. Capswap leaves that separate mapping untouched.
+- **Keyboard IDs** distinguish connected devices. macOS can share one preference across multiple keyboards, including replacements of the same model on different ports. If two connected keyboards share a preference, Capswap marks both ambiguous and refuses to write. If the private macOS preference lookup is unavailable, SAVED shows `unknown` and changes fail without a local fallback.
+
+To remove Capswap, quit the tray and delete the binary. **macOS keeps the modifier preferences.** To undo a swap, run `capswap off ID` first or use **System Settings → Keyboard → Keyboard Shortcuts → Modifier Keys**. Review both Control keys and any other customizations before changing settings there.
 
 ## Install on Arch Linux
 
@@ -48,10 +66,10 @@ The Linux tray waits for a StatusNotifierItem host such as Waybar with its tray 
 capswap tray
 ```
 
-Click the double-arrow icon to open the switch panel. Closing the panel keeps the tray running. **Quit** stops the tray and its status reader.
+Click the double-arrow icon to open the switch panel. Closing the panel keeps the tray running. **Quit** stops the tray and any status reader.
 
 - **Independent** starts with one switch per verified keyboard. Clicking **Linked** uses their common live state, or asks for **All on**, **All off** or **Cancel** when they differ. Verify unknown states first.
-- **Linked** shows one shared switch. New keyboards follow the target while the tray runs, even with the panel closed. A change writes each affected keyboard’s own native rule. Normal polkit authorization applies. Expand the group to check individual readings.
+- **Linked** shows one shared switch. New keyboards follow the target while the tray runs, even with the panel closed. A change saves each affected keyboard’s own preference where supported. Linux uses polkit for authorization. Expand the group to check individual readings.
 - Returning to **Independent** performs no writes. Current mappings stay in effect. Quitting ends the link and the next tray starts independently. There is no saved link setting or copy of earlier mappings.
 
 ### Command line
@@ -66,27 +84,27 @@ capswap switch internal
 capswap off internal
 ```
 
-Use an exact ID from `list`, or `internal` for the built-in AT keyboard. Without an ID, a change requires exactly one connected keyboard. `on` and `off` set a specific state. `switch` inverts the **live** state. Use explicit settings in scripts.
+Use an exact ID from `list`, or `internal` for the built-in keyboard (AT on Linux). Without an ID, a change requires exactly one connected keyboard. `on` and `off` set a specific state. `switch` inverts the **live** state. Use explicit settings in scripts.
 
-To change all currently attached keyboards once, use `capswap on --all` or `capswap off --all`. Use `capswap switch --all` only when every keyboard has the same verified state. Each batch uses one authorization. The CLI does not join or alter a running tray's in-memory link. An external change can leave the group out of sync. Check the readings and choose **Reapply to all** or unlink.
+To change all currently attached keyboards once, use `capswap on --all` or `capswap off --all`. Use `capswap switch --all` only when every keyboard has the same verified state. On Linux each batch uses one authorization. The CLI does not join or alter a running tray's in-memory link. An external change can leave the group out of sync. Check the readings and choose **Reapply to all** or unlink.
 
 ### Reading keyboard status
 
 | Status | Meaning |
 | --- | --- |
-| SAVED | Recognized native swap rule for this keyboard (on), absent (off), or unreadable / different (unknown) |
+| SAVED | Saved swap for this keyboard (on), absent (off), or unavailable (unknown) |
 | LIVE on / off | Both keycodes were read back as swapped / normal |
 | mixed | Interfaces disagree. Inspect them before using an explicit `on` or `off` |
 | custom | At least one key has an unrelated mapping. capswap refuses to overwrite it |
 | unknown | Read failed. Check the node and error shown in the panel or on stderr |
 
-Only a verified normal or swapped state gets a switch. If a keyboard cannot be read, its row shows the reason. The panel refreshes about once a second and never substitutes the saved preference for a live reading. A helper authorized for live queries accepts no commands and stops when the tray closes. Each change uses a separate, short-lived helper. Polkit checks every request, including passwordless ones.
+Only a verified normal or swapped state gets a switch. If a keyboard cannot be read, its row shows the reason. The panel refreshes about once a second and never substitutes the saved preference for a live reading. On Linux a helper authorized for live queries accepts no commands and stops when the tray closes. Each change uses a separate, short-lived helper. Polkit checks every request, including passwordless ones.
 
-**Other remappers.** The LIVE column shows the physical keyboard's kernel mapping. A second swap in keyd or the desktop's XKB settings can cancel it. Capswap warns when it detects a keyd virtual keyboard and leaves other remappers untouched.
+**Other Linux remappers.** The LIVE column shows the physical keyboard's kernel mapping. A second swap in keyd or the desktop's XKB settings can cancel it. Capswap warns when it detects a keyd virtual keyboard and leaves other remappers untouched.
 
 ## What persists
 
-Linux uses systemd-udev with the keyboard builtin and an accessible udev device database. `capswap on ID` creates a root-owned `/etc/udev/rules.d/90-capswap-<fingerprint>.rules` for that keyboard, even when LIVE already reads `on`. `capswap off ID` removes the matching rule. A conflicting or edited file is left alone. No program runs from a rule. Mapping changes are applied and verified immediately through evdev. Device initialization at boot and later connections use the native rules. Firmware and early disk-unlock screens are outside their scope.
+See [macOS](#macos) for native Modifier Keys preferences. Linux uses systemd-udev with the keyboard builtin and an accessible udev device database. `capswap on ID` creates a root-owned `/etc/udev/rules.d/90-capswap-<fingerprint>.rules` for that keyboard, even when LIVE already reads `on`. `capswap off ID` removes the matching rule. A conflicting or edited file is left alone. No program runs from a rule. Mapping changes are applied and verified immediately through evdev. Device initialization at boot and later connections use the native rules. Firmware and early disk-unlock screens are outside their scope.
 
 - AT keyboards use their physical path and translated/raw type. Ordinary USB rules match the model, controller, full port chain and keyboard interfaces. Serial numbers can still distinguish CLI IDs. A replacement of the same model in the same slot inherits the rule even with a different serial.
 - Two identical USB devices on different ports get independent switches. Moving cables can change the slot. A transparent KVM behaves like a hub. A combined input endpoint has only one switch.
@@ -94,7 +112,7 @@ Linux uses systemd-udev with the keyboard builtin and an accessible udev device 
 
 ## Uninstall
 
-Quit the tray. Use `sudo capswap off ID` for each keyboard you want to restore, including disconnected ones when you reconnect them. Revoke any local grant with `sudo capswap access revoke "$USER"` before removal. Then run `sudo pacman -R capswap`. Pacman leaves the local files under `/etc` alone. **Native rules continue to work even after uninstall.** For devices you cannot reconnect, review and remove only the relevant generated rules, then run `sudo udevadm control --reload`. Reloading rules alone does not reset the current kernel mapping.
+For macOS, see the [removal steps above](#macos). On Arch Linux, quit the tray. Use `sudo capswap off ID` for each keyboard you want to restore, including disconnected ones when you reconnect them. Revoke any local grant with `sudo capswap access revoke "$USER"` before removal. Then run `sudo pacman -R capswap`. Pacman leaves the local files under `/etc` alone. **Native rules continue to work even after uninstall.** For devices you cannot reconnect, review and remove only the relevant generated rules, then run `sudo udevadm control --reload`. Reloading rules alone does not reset the current kernel mapping.
 
 ## Further reading
 

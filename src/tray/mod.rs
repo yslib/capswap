@@ -19,12 +19,12 @@ struct Row {
     /// None renders as plain text. Never draw an unchecked switch for an
     /// unreadable, partially applied or unrelated mapping.
     checked: Option<bool>,
-    restart_required: bool,
+    read_only: bool,
 }
 
 impl Row {
     fn editable(&self) -> bool {
-        self.checked.is_some() && !self.restart_required
+        self.checked.is_some() && !self.read_only
     }
 }
 
@@ -60,11 +60,15 @@ struct Presenter<B, A> {
     error: Option<(Instant, String)>,
 }
 
-fn rows(devices: &[Keyboard]) -> Vec<Row> {
+fn rows(
+    devices: &[Keyboard],
+    write_block_reason: impl Fn(&Keyboard) -> Option<&'static str>,
+) -> Vec<Row> {
     devices
         .iter()
         .map(|keyboard| {
             let duplicate = devices.iter().filter(|d| d.name == keyboard.name).count() > 1;
+            let blocked = write_block_reason(keyboard);
             let checked = if keyboard.ambiguous {
                 None
             } else {
@@ -76,6 +80,7 @@ fn rows(devices: &[Keyboard]) -> Vec<Row> {
                 Mapping::Mixed => "mixed",
                 Mapping::Unknown(reason) => reason.as_str(),
                 _ if keyboard.restart_required => "",
+                _ if let Some(reason) = blocked => reason,
                 _ if keyboard.configured.is_some() && checked != keyboard.configured => {
                     "differs from saved"
                 }
@@ -102,7 +107,7 @@ fn rows(devices: &[Keyboard]) -> Vec<Row> {
                 label: keyboard.name.clone(),
                 detail,
                 checked,
-                restart_required: keyboard.restart_required,
+                read_only: keyboard.restart_required || blocked.is_some(),
             }
         })
         .collect()
@@ -127,7 +132,7 @@ impl<B: Backend, A: Authorization> Presenter<B, A> {
                 offer_verification,
             } => (devices, offer_verification),
         };
-        let rows = rows(&devices);
+        let rows = rows(&devices, |k| self.app.write_block_reason(k));
         let capability = self.app.link_capability();
         let switchable = capability == LinkingCapability::Switchable;
         let can_link = switchable && rows.iter().all(Row::editable);
@@ -202,7 +207,7 @@ impl<B: Backend, A: Authorization> Presenter<B, A> {
             }
             Event::ToggleAll => {
                 if let Some(group) = &panel.group
-                    && !group.restart_required
+                    && !group.read_only
                     && let Some(value) = group.checked
                 {
                     self.set_all(!value)?;
@@ -210,7 +215,7 @@ impl<B: Backend, A: Authorization> Presenter<B, A> {
             }
             Event::Toggle(id) if panel.group.is_none() && !panel.choosing => {
                 if let Some(row) = panel.rows.iter().find(|row| row.id == id)
-                    && !row.restart_required
+                    && row.editable()
                     && let Some(value) = row.checked
                 {
                     let op = Operation::Update(Action::Set(!value), Target::Id(&row.id));

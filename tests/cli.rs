@@ -21,6 +21,12 @@ fn usage_is_available_without_a_desktop() {
         usage.contains("capswap access grant USER"),
         cfg!(target_os = "linux")
     );
+    assert!(!usage.contains("capswap restore"));
+    if cfg!(target_os = "macos") {
+        assert!(usage.contains("Modifier Keys"));
+        assert!(usage.contains("exactly one connected keyboard"));
+        assert!(!usage.contains("not implemented"));
+    }
     if !cfg!(target_os = "linux") {
         assert!(!usage.contains("sudo"));
         assert!(!usage.contains("polkit"));
@@ -40,6 +46,9 @@ fn reject_malformed_invocations_before_backend_access() {
         &["off", "--all", "internal"],
         &["off", "--invalid"],
         &["status", "--all"],
+        &["restore"],
+        &["restore", "internal"],
+        &["restore", "--all"],
         &["__apply"],
         &["__apply", "event7"],
         &["access", "grant"],

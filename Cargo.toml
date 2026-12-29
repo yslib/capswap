@@ -16,6 +16,12 @@ features = ["std", "compat-1-18", "backend-winit", "renderer-software", "system-
 libc = "0.2.191"
 zbus = "5.19.1"
 
+[target.'cfg(target_os = "macos")'.dependencies]
+libloading = "0.8.9"
+objc2 = "0.6.5"
+objc2-core-foundation = { version = "0.3.2", default-features = false, features = ["std", "CFArray", "CFDictionary", "CFString", "CFNumber", "CFPreferences"] }
+objc2-io-kit = { version = "0.3.2", default-features = false, features = ["std", "hidsystem", "libc"] }
+
 [profile.release]
 opt-level = "z"
 lto = true

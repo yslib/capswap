@@ -1,6 +1,18 @@
-# Linux acceptance checks
+# Acceptance checks
 
-## Without changing the system
+## macOS
+
+Build with `cargo build --release --locked` and run `cargo xtask check`. The [backend tests](../src/platform/macos/tests.rs) use simulated services and in-memory preferences. The [mapping tests](../src/platform/macos/keymap.rs) round-trip native Core Foundation dictionaries. Neither changes a real keyboard.
+
+For read-only checks, compare `./target/release/capswap list` with the **Services** section of `hidutil list --matching keyboard`. A composite keyboard with a separate media interface should appear once. Check individual IDs with `./target/release/capswap status ID`. Compare LIVE with `hidutil property --matching keyboard --get HIDKeyboardModifierMappingPairs`. Check for conflicts with `hidutil property --matching keyboard --get UserKeyMapping`. Compare SAVED with the corresponding `com.apple.keyboard.modifiermapping.*` entry in `defaults -currentHost read -g`.
+
+For a reversible trial, pick a keyboard with both SAVED and LIVE off and no other modifier remaps. Record its original mapping first. Keep a second input method available and release both keys.
+
+1. Run `./target/release/capswap on ID`. Check SAVED and LIVE, then try a Ctrl shortcut with Caps Lock. Left Ctrl should toggle Caps Lock. Check that Right Ctrl, unrelated mappings and the other keyboard are unchanged.
+2. Quit Capswap completely. Reconnect the keyboard and log out and back in. Check the physical keys before restarting any Capswap process. Compare both columns, the HID properties, and the native preference again. No login item or Capswap preferences file should be required.
+3. Run `./target/release/capswap off ID`. Verify the original HID assignments and native preference. When the swap was the only assignment, expect the preference key to disappear. Repeat with two keyboards using the same macOS preference and check that changes are refused.
+
+## Linux checks without changing the system
 
 Linux development builds require Rust 1.95+, a native toolchain, pkg-config and Fontconfig development files. Run the build and tests as a regular user.
 
@@ -30,7 +42,7 @@ cargo check --locked --workspace --all-targets --target x86_64-pc-windows-gnu
 cargo check --locked --workspace --all-targets --target aarch64-apple-darwin
 ```
 
-These checks cover compilation only. Run `cargo test --locked --workspace` on each target with a native toolchain. The frontend tests exercise missing privileges, stale device identities, delayed readback and changes awaiting a restart without modifying any keyboard. Check that `capswap --help` only advertises supported platform commands. On the placeholder platforms, `capswap status` should fail explicitly and opening the tray should show the backend error with no switches.
+These checks cover compilation only. Run `cargo test --locked --workspace` on each target with a native toolchain. The frontend tests exercise missing privileges, stale device identities, delayed readback and changes awaiting a restart without modifying any keyboard. Check that `capswap --help` only advertises supported platform commands. On Windows, `capswap status` should fail explicitly and opening the tray should show the backend error with no switches.
 
 ## Arch package inspection
 

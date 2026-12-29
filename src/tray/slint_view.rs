@@ -23,7 +23,7 @@ slint::slint! {
         label: string,
         detail: string,
         verified: bool,
-        restart-required: bool,
+        read-only: bool,
         swapped: bool,
         shared: bool,
     }
@@ -115,7 +115,7 @@ slint::slint! {
                         }
                         if device.verified : Switch {
                             accessible-label: device.label;
-                            enabled: !device.restart-required;
+                            enabled: !device.read-only;
                             in property <bool> observed: device.swapped;
                             checked: self.observed;
                             // A tap requests a change. Only fresh device data can confirm one.
@@ -163,7 +163,7 @@ fn render(window: &KeyboardPanel, panel: &Panel) {
             detail: group.detail.as_str().into(),
             verified: group.checked.is_some(),
             swapped: group.checked.unwrap_or(false),
-            restart_required: group.restart_required,
+            read_only: group.read_only,
             shared: true,
             ..DeviceRow::default()
         });
@@ -182,7 +182,7 @@ fn render(window: &KeyboardPanel, panel: &Panel) {
                 label: label.into(),
                 detail: row.detail.as_str().into(),
                 verified: group.is_none() && row.checked.is_some(),
-                restart_required: row.restart_required,
+                read_only: row.read_only,
                 swapped: row.checked.unwrap_or(false),
                 shared: false,
             });
