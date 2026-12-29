@@ -202,10 +202,11 @@ fn render(window: &KeyboardPanel, panel: &Panel) {
 
 pub(super) fn run(
     presenter: Presenter<impl Backend + 'static, impl Authorization + 'static>,
+    tray_created: impl FnOnce() -> io::Result<()>,
 ) -> io::Result<()> {
     let error = |e: slint::PlatformError| io::Error::other(e.to_string());
     let tray = TrayIcon::new().map_err(error)?;
-    slint::set_xdg_app_id("capswap").map_err(error)?;
+    tray_created()?;
     let state = RefCell::new(presenter);
     // Wayland destroys the native window on hide. Reusing the Slint component
     // can lose its fixed size constraints on the next show. Keep only a weak

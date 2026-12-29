@@ -2,7 +2,7 @@
 //! reaches the backend. In particular, a delegated switch is never replayed.
 use crate::model::{
     ApplyResult, Authorization, Backend, Dispatch, Keyboard, LinkingCapability, Mapping, Mode,
-    Operation, Verification, select,
+    Operation, Verification, select_unique,
 };
 use std::io;
 
@@ -47,7 +47,7 @@ impl<B: Backend, A: Authorization> Application<B, A> {
             Operation::List(selector) => {
                 let mut devices = self.backend.keyboards()?;
                 if let Some(selector) = selector {
-                    let device = select(
+                    let device = select_unique(
                         devices
                             .into_iter()
                             .filter(|k| self.backend.matches(&k.id, selector)),
@@ -56,8 +56,9 @@ impl<B: Backend, A: Authorization> Application<B, A> {
                 }
                 Ok(Response::Listed(devices))
             }
-            Operation::Update(action, id) => self.backend.update(id, action).map(Response::Updated),
-            Operation::All(action) => self.backend.update_all(action).map(Response::Updated),
+            Operation::Update(action, target) => {
+                self.backend.update(target, action).map(Response::Updated)
+            }
         }
     }
 
@@ -82,12 +83,12 @@ impl<B: Backend, A: Authorization> Application<B, A> {
         if self.authorization.pending()? {
             return Ok(Snapshot::Applying);
         }
-        let (devices, local) = match self.authorization.verification()? {
+        let (devices, can_verify) = match self.authorization.verification()? {
             Verification::Waiting => return Ok(Snapshot::Verifying),
-            Verification::Local => (self.backend.keyboards()?, true),
+            Verification::Local { can_verify } => (self.backend.keyboards()?, can_verify),
             Verification::Live(devices) => (devices, false),
         };
-        let offer_verification = local
+        let offer_verification = can_verify
             && devices
                 .iter()
                 .any(|k| matches!(k.mapping, Mapping::Unknown(_)));
@@ -106,7 +107,7 @@ impl<B: Backend, A: Authorization> Application<B, A> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::Action;
+    use crate::model::{Action, Target};
     use std::cell::Cell;
 
     #[derive(Default)]
@@ -129,8 +130,8 @@ mod tests {
                 .into())
         }
 
-        fn update(&self, id: &str, action: Action) -> io::Result<ApplyResult> {
-            assert_eq!((id, action), ("second", Action::Switch));
+        fn update(&self, target: Target<'_>, action: Action) -> io::Result<ApplyResult> {
+            assert_eq!((target, action), (Target::Id("second"), Action::Switch));
             self.writes.set(self.writes.get() + 1);
             Ok(ApplyResult::RestartRequired(true))
         }
@@ -143,24 +144,12 @@ mod tests {
             assert_eq!(mode, Mode::Blocking);
             self.0.ok_or(io::ErrorKind::PermissionDenied.into())
         }
-
-        fn verify(&mut self) -> io::Result<()> {
-            unreachable!()
-        }
-
-        fn verification(&mut self) -> io::Result<Verification> {
-            unreachable!()
-        }
-
-        fn pending(&mut self) -> io::Result<bool> {
-            unreachable!()
-        }
     }
 
     #[test]
     fn only_a_local_decision_runs_the_switch() {
         let mut app = Application::new(System::default(), Gate(None));
-        let op = Operation::Update(Action::Switch, "second");
+        let op = Operation::Update(Action::Switch, Target::Id("second"));
         assert!(app.execute(op, Mode::Blocking).is_err());
         app.authorization = Gate(Some(Dispatch::Delegated));
         assert!(matches!(

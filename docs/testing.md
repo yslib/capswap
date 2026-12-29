@@ -21,7 +21,16 @@ The script builds the checkout and boots a temporary RAM filesystem twice, once 
 
 ## Platform boundaries
 
-Run `cargo test --locked --workspace` on each target with a native toolchain. The frontend tests exercise missing privileges, stale device identities, delayed readback and changes awaiting a restart without modifying any keyboard. Check that `capswap --help` only advertises supported platform commands. On the placeholder platforms, `capswap status` should fail explicitly and opening the tray should show the backend error with no switches.
+The [system adapter tests](../src/platform/system_wide.rs) and [presenter tests](../src/tray/tests.rs) run on Linux too. They exercise one native transaction for all supported selectors, refusal of custom mappings, unavailable live reads without a verification provider, and deferred activation across a simulated restart.
+
+With the corresponding Rust targets installed, check both non-Linux builds from a Linux checkout.
+
+```sh
+cargo check --locked --workspace --all-targets --target x86_64-pc-windows-gnu
+cargo check --locked --workspace --all-targets --target aarch64-apple-darwin
+```
+
+These checks cover compilation only. Run `cargo test --locked --workspace` on each target with a native toolchain. The frontend tests exercise missing privileges, stale device identities, delayed readback and changes awaiting a restart without modifying any keyboard. Check that `capswap --help` only advertises supported platform commands. On the placeholder platforms, `capswap status` should fail explicitly and opening the tray should show the backend error with no switches.
 
 ## Arch package inspection
 

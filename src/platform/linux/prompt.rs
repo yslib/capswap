@@ -75,7 +75,7 @@ impl Authorization for Prompt {
             }
         }
         let Some(watch) = &mut self.watch else {
-            return Ok(Verification::Local);
+            return Ok(Verification::Local { can_verify: true });
         };
         match watch.poll() {
             Ok(Some(devices)) => Ok(Verification::Live(devices)),
@@ -125,6 +125,10 @@ mod tests {
             attempted_auto_read: true,
             ..Prompt::default()
         };
+        assert!(matches!(
+            prompt.verification().unwrap(),
+            Verification::Local { can_verify: true }
+        ));
         prompt.panel_opened();
         assert!(!prompt.attempted_auto_read);
 

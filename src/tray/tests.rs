@@ -42,7 +42,7 @@ impl Backend for Local {
             Mapping::Unknown("Permission denied".into()),
         )])
     }
-    fn update(&self, _: &str, _: Action) -> io::Result<ApplyResult> {
+    fn update(&self, _: Target<'_>, _: Action) -> io::Result<ApplyResult> {
         panic!("a view cannot write to the kernel")
     }
 }
@@ -57,7 +57,7 @@ struct Helper {
 impl Authorization for Helper {
     fn delegate(&mut self, op: Operation<'_>, mode: Mode) -> io::Result<Dispatch> {
         assert_eq!(mode, Mode::Background);
-        let Operation::Update(Action::Set(enabled), id) = op else {
+        let Operation::Update(Action::Set(enabled), Target::Id(id)) = op else {
             panic!("expected an explicit desired state");
         };
         self.changes.push((id.to_owned(), enabled));
@@ -71,11 +71,8 @@ impl Authorization for Helper {
         Ok(if self.requested {
             self.snapshots.pop_front().unwrap()
         } else {
-            Verification::Local
+            Verification::Local { can_verify: true }
         })
-    }
-    fn pending(&mut self) -> io::Result<bool> {
-        Ok(false)
     }
 }
 
@@ -153,16 +150,16 @@ fn toggle_waits_for_readback_and_does_not_reuse_a_disappearing_row() {
     impl Authorization for Delayed {
         fn delegate(&mut self, op: Operation<'_>, mode: Mode) -> io::Result<Dispatch> {
             assert_eq!(mode, Mode::Background);
-            assert_eq!(op, Operation::Update(Action::Set(true), "internal"));
+            assert_eq!(
+                op,
+                Operation::Update(Action::Set(true), Target::Id("internal"))
+            );
             self.requests += 1;
             self.pending = true;
             Ok(Dispatch::Delegated)
         }
         fn pending(&mut self) -> io::Result<bool> {
             Ok(self.pending)
-        }
-        fn verify(&mut self) -> io::Result<()> {
-            unreachable!()
         }
         fn verification(&mut self) -> io::Result<Verification> {
             let live = if self.swapped {
@@ -220,7 +217,7 @@ impl Backend for System {
         unreachable!()
     }
 
-    fn update(&self, _: &str, _: Action) -> io::Result<ApplyResult> {
+    fn update(&self, _: Target<'_>, _: Action) -> io::Result<ApplyResult> {
         unreachable!()
     }
 
@@ -242,16 +239,12 @@ impl Authorization for SessionHelper {
         assert_eq!(mode, Mode::Background);
         assert!(!self.pending);
         self.requests.push(match op {
-            Operation::Update(Action::Set(value), id) => (Some(id.into()), value),
-            Operation::All(Action::Set(value)) => (None, value),
+            Operation::Update(Action::Set(value), Target::Id(id)) => (Some(id.into()), value),
+            Operation::Update(Action::Set(value), Target::All) => (None, value),
             _ => panic!("only explicit desired states may be sent by the tray"),
         });
         self.pending = true;
         Ok(Dispatch::Delegated)
-    }
-
-    fn verify(&mut self) -> io::Result<()> {
-        unreachable!()
     }
 
     fn pending(&mut self) -> io::Result<bool> {
@@ -431,4 +424,76 @@ fn fixed_link_has_one_control_and_never_exposes_a_mode_choice() {
     assert_eq!(p.panel.group.as_ref().unwrap().checked, Some(false));
     p.step(Event::ToggleAll);
     assert_eq!(p.app.authorization_mut().requests, [(None, true)]);
+}
+
+#[test]
+fn system_setting_shows_readback_before_and_after_restart_without_a_helper() {
+    use crate::platform::Direct;
+    use crate::platform::system_wide::{State, SystemSetting, SystemWide};
+    use std::cell::{Cell, RefCell};
+
+    struct Deferred {
+        state: RefCell<State>,
+        writes: Cell<u32>,
+    }
+
+    impl SystemSetting for &Deferred {
+        fn read(&self) -> io::Result<State> {
+            Ok(self.state.borrow().clone())
+        }
+
+        fn update(
+            &self,
+            resolve: impl FnOnce(Mapping) -> io::Result<bool>,
+        ) -> io::Result<ApplyResult> {
+            let mut state = self.state.borrow_mut();
+            let target = resolve(state.mapping.clone())?;
+            self.writes.set(self.writes.get() + 1);
+            state.configured = Some(target);
+            state.restart_required = true;
+            Ok(ApplyResult::RestartRequired(target))
+        }
+    }
+
+    let setting = Deferred {
+        state: RefCell::new(State {
+            configured: Some(true),
+            mapping: Mapping::Unknown("Cannot read live setting".into()),
+            restart_required: false,
+        }),
+        writes: Cell::new(0),
+    };
+    let mut p = Presenter::new(Application::new(SystemWide(&setting), Direct));
+    p.step(Event::Open);
+    let group = p.panel.group.as_ref().unwrap();
+    assert_eq!(group.checked, None);
+    assert_eq!(group.detail, "Cannot read live setting");
+    assert!(!group.expanded && !group.show_details_button);
+    assert!(!p.panel.offer_verification && !p.panel.switchable);
+    p.step(Event::Verify);
+    p.step(Event::ToggleAll);
+    assert_eq!(setting.writes.get(), 0);
+    assert!(p.panel.notice.is_empty());
+
+    setting.state.borrow_mut().mapping = Mapping::Normal;
+    p.step(Event::Refresh);
+    let group = p.panel.group.as_ref().unwrap();
+    assert_eq!(group.detail, "differs from saved");
+    assert!(!group.restart_required);
+    p.step(Event::ToggleAll);
+    let group = p.panel.group.as_ref().unwrap();
+    assert_eq!(group.checked, Some(false));
+    assert!(group.restart_required);
+    assert_eq!(group.detail, "Restart required to turn on");
+    p.step(Event::ToggleAll);
+    p.step(Event::Open);
+    assert_eq!(setting.writes.get(), 1);
+
+    setting.state.borrow_mut().mapping = Mapping::Swapped;
+    setting.state.borrow_mut().restart_required = false;
+    p.step(Event::Refresh);
+    let group = p.panel.group.as_ref().unwrap();
+    assert_eq!(group.checked, Some(true));
+    assert!(!group.restart_required);
+    assert_eq!(setting.writes.get(), 1);
 }

@@ -1,22 +1,36 @@
 //! Public command syntax and plain-text output. The application runs operations.
 use crate::app::Response;
-use crate::model::{ApplyResult, Keyboard, Mapping, Operation};
+use crate::model::{ApplyResult, Keyboard, LinkingCapability, Mapping, Operation};
 use std::io::{self, Write};
 
 const HELP: &str = "\
-capswap — swap Caps Lock and Left Ctrl per keyboard
+capswap — swap Caps Lock and Left Ctrl
 
-  capswap [tray]              Open the tray with per-keyboard switches
+  capswap [tray]              Open the tray
   capswap list                List IDs, configured state and live keymaps
-  capswap status [ID]         Show one keyboard (or all when ID is omitted)
-  capswap on|off|switch [ID]  Set or toggle a keyboard
-  capswap on|off|switch --all Apply once to all connected keyboards
+  capswap status [ID]         Show one entry (or all when ID is omitted)
+  capswap on|off|switch [ID]  Set or toggle the mapping
+  capswap on|off|switch --all Apply once to all keyboards";
 
-Omitting ID requires one connected keyboard. A collective switch needs
-one consistent live state. Otherwise use on --all or off --all.";
+const PER_KEYBOARD: &str = "\
+For on, off and switch, omitting ID requires exactly one connected keyboard.
+--all affects currently connected keyboards. To use switch --all, every
+keyboard must have the same live state. Otherwise use on --all or off --all.";
 
-pub(crate) fn help(platform_help: &str, out: &mut impl Write) -> io::Result<()> {
-    writeln!(out, "{HELP}")?;
+const SYSTEM_WIDE: &str = "\
+One system-wide setting applies to every keyboard. Omit the ID, use the
+ID shown by 'capswap list', or pass --all to change that same setting.";
+
+pub(crate) fn help(
+    capability: LinkingCapability,
+    platform_help: &str,
+    out: &mut impl Write,
+) -> io::Result<()> {
+    let scope = match capability {
+        LinkingCapability::LinkedOnly => SYSTEM_WIDE,
+        LinkingCapability::IndependentOnly | LinkingCapability::Switchable => PER_KEYBOARD,
+    };
+    writeln!(out, "{HELP}\n\n{scope}")?;
     if !platform_help.is_empty() {
         writeln!(out, "\n{platform_help}")?;
     }
@@ -93,7 +107,7 @@ pub(crate) fn print(response: Response, out: &mut impl Write) -> io::Result<()> 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::Action;
+    use crate::model::{Action, Target};
 
     #[test]
     fn parse_only_known_commands_and_arity() {
@@ -102,15 +116,15 @@ mod tests {
         assert_eq!(parse(&parse_args(&["tray"])).unwrap(), Command::Tray);
         assert_eq!(
             parse(&parse_args(&["switch", "kbd"])).unwrap(),
-            Command::Operation(Operation::Update(Action::Switch, "kbd"))
+            Command::Operation(Operation::Update(Action::Switch, Target::Id("kbd")))
         );
         assert_eq!(
             parse(&parse_args(&["off"])).unwrap(),
-            Command::Operation(Operation::Update(Action::Set(false), ""))
+            Command::Operation(Operation::Update(Action::Set(false), Target::Only))
         );
         assert_eq!(
             parse(&parse_args(&["on", "--all"])).unwrap(),
-            Command::Operation(Operation::All(Action::Set(true)))
+            Command::Operation(Operation::Update(Action::Set(true), Target::All))
         );
         for invalid in [
             &["off", ""][..],
@@ -129,11 +143,14 @@ mod tests {
     #[test]
     fn help_only_appends_available_platform_commands() {
         let mut out = Vec::new();
-        help("", &mut out).unwrap();
-        assert_eq!(out, format!("{HELP}\n").as_bytes());
+        help(LinkingCapability::LinkedOnly, "", &mut out).unwrap();
+        assert_eq!(out, format!("{HELP}\n\n{SYSTEM_WIDE}\n").as_bytes());
         out.clear();
-        help("Platform commands", &mut out).unwrap();
-        assert_eq!(out, format!("{HELP}\n\nPlatform commands\n").as_bytes());
+        help(LinkingCapability::Switchable, "Platform commands", &mut out).unwrap();
+        assert_eq!(
+            out,
+            format!("{HELP}\n\n{PER_KEYBOARD}\n\nPlatform commands\n").as_bytes()
+        );
     }
 
     #[test]

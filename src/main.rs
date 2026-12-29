@@ -20,13 +20,15 @@ fn run<P: Platform>(args: &[String]) -> io::Result<()> {
         Entry::Handled => return Ok(()),
         Entry::Restricted(op) => app.local(op),
         Entry::Public => match cli::parse(args)? {
-            cli::Command::Help => return cli::help(P::HELP, &mut io::stdout().lock()),
+            cli::Command::Help => {
+                return cli::help(app.link_capability(), P::HELP, &mut io::stdout().lock());
+            }
             cli::Command::Version => {
                 return writeln!(io::stdout().lock(), "capswap {}", env!("CARGO_PKG_VERSION"));
             }
             cli::Command::Tray => {
                 P::prepare_tray()?;
-                return tray::run(app);
+                return tray::run(app, P::tray_created);
             }
             cli::Command::Operation(op) => app.execute(op, Mode::Blocking),
         },

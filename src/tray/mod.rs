@@ -4,7 +4,7 @@ mod slint_view;
 
 use crate::app::{Application, Snapshot};
 use crate::model::{
-    Action, Authorization, Backend, Keyboard, LinkingCapability, Mapping, Mode, Operation,
+    Action, Authorization, Backend, Keyboard, LinkingCapability, Mapping, Mode, Operation, Target,
 };
 use link::{Group, Session};
 use std::io;
@@ -65,11 +65,10 @@ fn rows(devices: &[Keyboard]) -> Vec<Row> {
         .iter()
         .map(|keyboard| {
             let duplicate = devices.iter().filter(|d| d.name == keyboard.name).count() > 1;
-            let checked = match keyboard.mapping {
-                _ if keyboard.ambiguous => None,
-                Mapping::Normal => Some(false),
-                Mapping::Swapped => Some(true),
-                _ => None,
+            let checked = if keyboard.ambiguous {
+                None
+            } else {
+                keyboard.mapping.swapped()
             };
             let note = match &keyboard.mapping {
                 _ if keyboard.ambiguous => "ambiguous ID",
@@ -140,8 +139,10 @@ impl<B: Backend, A: Authorization> Presenter<B, A> {
             self.link.target = Some(target);
         }
         if let Some((id, target)) = self.link.arrival(&rows) {
-            self.app
-                .execute(Operation::Update(Action::Set(target), id), Mode::Background)?;
+            self.app.execute(
+                Operation::Update(Action::Set(target), Target::Id(id)),
+                Mode::Background,
+            )?;
             return Ok(Panel::notice("Applying the linked setting…"));
         }
         let group = (self.link.target.is_some() || capability == LinkingCapability::LinkedOnly)
@@ -168,8 +169,10 @@ impl<B: Backend, A: Authorization> Presenter<B, A> {
             self.link.start(target, &[]);
             return Ok(());
         }
-        self.app
-            .execute(Operation::All(Action::Set(target)), Mode::Background)?;
+        self.app.execute(
+            Operation::Update(Action::Set(target), Target::All),
+            Mode::Background,
+        )?;
         if self.panel.switchable {
             self.link.submitted(target, &self.panel.rows);
         }
@@ -210,7 +213,7 @@ impl<B: Backend, A: Authorization> Presenter<B, A> {
                     && !row.restart_required
                     && let Some(value) = row.checked
                 {
-                    let op = Operation::Update(Action::Set(!value), &row.id);
+                    let op = Operation::Update(Action::Set(!value), Target::Id(&row.id));
                     self.app.execute(op, Mode::Background)?;
                 }
             }
@@ -254,8 +257,9 @@ impl Panel {
 
 pub(crate) fn run(
     app: Application<impl Backend + 'static, impl Authorization + 'static>,
+    tray_created: impl FnOnce() -> io::Result<()>,
 ) -> io::Result<()> {
-    slint_view::run(Presenter::new(app))
+    slint_view::run(Presenter::new(app), tray_created)
 }
 
 #[cfg(test)]

@@ -12,19 +12,21 @@ The entry point selects `platform::Native` at compile time. The platform alias l
 | `Backend` | Discover keyboards, resolve platform aliases, report linking capabilities, read live and native settings, apply changes and report conflicts. |
 | `Authorization` | Decide whether an operation runs locally or is delegated. Track pending changes and optional privileged reads without blocking the tray. |
 
-The CLI parses public commands and formats responses. The tray presenter converts snapshots into rows and resolves clicks by device ID. Slint owns the icon, timer, window and event loop. Closing the panel keeps the icon alive. Only a tray invocation runs the platform's tray preparation hook. On Linux this waits for the session bus watcher at login, then Slint handles subsequent re-registration.
+The CLI parses public commands and formats responses. The tray presenter converts snapshots into rows and resolves clicks by device ID. Slint owns the icon, timer, window and event loop. Closing the panel keeps the icon alive. Only a tray invocation runs `Platform::prepare_tray` before icon creation and `Platform::tray_created` after Slint creates its context, before any panel opens. Linux waits for the session bus watcher in the first hook and sets the XDG application ID in the second. Slint handles subsequent re-registration.
 
 ## Request flow
 
 Both frontends submit a typed `Operation`. A CLI command waits for a response. A tray click requests an explicit value for one verified keyboard or the group and returns to the event loop. A pending write hides the switches until another reading arrives. Delegated operations never run a second time locally.
 
-Only an explicit `--all` or a group action produces `Operation::All`. An omitted ID still requires exactly one keyboard. The backend resolves the selection and the target of a toggle under one lock. Toggling a group requires the same live value on every keyboard. A batch uses one authorization.
+`Operation::Update(Action, Target)` carries the user's selection through authorization. An omitted ID means `Target::Only`, an explicit ID means `Target::Id`, and only `--all` or a group action produces `Target::All`. The Linux helper retains the same argument format. Each batch uses one authorization.
+
+Inside the write transaction, `Target::select` borrows the whole nonempty inventory or a single matching entry. Missing and ambiguous selections fail. `Action::resolve` inverts a unanimous, known live state for `switch`. Explicit sets skip this toggle read. The backend still checks for conflicting assignments and verifies native writes.
 
 A platform can consume a private command or return a validated `Entry::Restricted` for local execution. The latter can only carry a list or update operation. It bypasses delegation and cannot reach public command parsing, account administration or a tray launch. Linux owns the `internal` alias, udev rule generation, polkit helper and local grant commands.
 
 ## Session linking
 
-`Backend::link_capability` defaults to `IndependentOnly`. Linux offers `Switchable`. A system-wide backend can return `LinkedOnly` and implement `update_all` with a single system operation. The tray then shows a group switch without a mode selector.
+`Backend::link_capability` defaults to `IndependentOnly`. Linux offers `Switchable`. `SystemWide` reports `LinkedOnly`. The tray shows one system setting with its own live diagnostic and no mode selector or hotplug session.
 
 The tray owns the link target and the set of observed attachments. They live only in the presenter. Linking adopts a unanimous live value without writing. For differing verified values or an empty inventory, the user chooses a target or cancels. An empty inventory needs no write. If a batch is needed, the session adopts the new target on the first ready snapshot after success. Unlinking discards the session without touching the devices. A separate CLI process can change the mappings but has no access to this session.
 
@@ -32,7 +34,11 @@ While linked, a new verified attachment that disagrees with the target gets one 
 
 ## Adding a platform
 
-Implement `Platform` with the appropriate `Backend` and `Authorization` types and select it in `src/platform/mod.rs`. A machine-wide mapping can use one logical keyboard. Windows and macOS currently share a placeholder that reports an unsupported backend.
+Select the native implementation in [platform/mod.rs](../src/platform/mod.rs). Keep construction and `link_capability` free of device and desktop access so help works without either. Windows and macOS still use the [unsupported placeholder](../src/platform/unsupported.rs).
+
+- **One native setting.** Implement [`SystemSetting`](../src/platform/system_wide.rs) and use `SystemWide<S>` as the backend. `read` reports the saved value, live mapping and pending restart. In `update`, acquire native write access, call `resolve(live)?` once under that protection, preserve unrelated settings and return the actual result. The adapter exposes a single `system` ID. Omitted ID, that ID and `--all` reach the same transaction. An unrelated ID never opens a transaction.
+- **Per-device settings.** Implement `Backend` directly. Re-enumerate under the write lock and use `Target::select` and `Action::resolve` there. Choose `Switchable` only if a batch can be applied as one request.
+- **Authorization.** Choose `Direct` for fast, local calls. Supply `Authorization` for elevation or background work, including `pending` for asynchronous writes. Return `Verification::Local { can_verify: true }` only if `verify` can start a separate reader. The button appears only for unknown local readings.
 
 Return `ApplyResult::RestartRequired` for a deferred change. Subsequent snapshots must set `restart_required` while that change is pending. Keep the saved target and observed mapping separate. The CLI reports both values, and the tray disables the switch while showing the observed position and the target after restart. A mismatch alone does not establish a pending restart. Linux verifies changes immediately and never sets this flag.
 

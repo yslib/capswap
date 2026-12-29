@@ -60,7 +60,9 @@ Capswap 只交换物理 Caps Lock 和左 Ctrl，右 Ctrl 保持原样。典型�
 | `on --all`、`off --all` | 执行时已识别的全部键盘 | 一次授权，统一预检和写入。空集合报错 |
 | `switch --all` | 同上 | 仅当所有实时值已知且相同时取反，混合状态要求明确选开或关 |
 
-CLI 的 `switch` 在后端持锁读取后取反。托盘根据已展示的值发送显式 `Action::Set`，避免授权等待期间再次取反。`Operation::All` 只描述一次批量操作，集合以提权后重新枚举的结果为准。它不会让离线设备加入，也不会改变另一个进程的联动目标。
+写入请求统一为 `Operation::Update(Action, Target)`。`Target::Only` 表示省略 ID，`Target::Id(id)` 表示显式指定，`Target::All` 表示一次批量操作。三者经过授权后仍保持原意。Linux helper 的命令行协议不变。
+
+逐设备后端持锁重新枚举，再用 `Target::select` 选择目标。`Action::resolve` 只为 `switch` 读取实时值并取反。托盘根据已展示的值发送显式 `Action::Set`，避免授权等待期间再次取反。显式设置仍需后端预检。Linux 批量操作只影响执行时在线的键盘，不会改变另一个进程的联动目标。
 
 CLI 查询以制表符分隔，列顺序为 `ID`、`SAVED`、`LIVE`、`KEYBOARD`。查询成功仍可能包含未知状态，调用方需要检查 `LIVE`。错误和诊断写到 stderr。委托执行时由 helper 输出一次结果，父进程不重复打印。
 
@@ -164,17 +166,28 @@ CLI 查询以制表符分隔，列顺序为 `ID`、`SAVED`、`LIVE`、`KEYBOARD`
 
 ## 平台扩展
 
-共用模型通过 `Backend::link_capability` 表达约束。无需在每把键盘之外再维护一份全局偏好。选择能力取决于实际映射机制。同一操作系统也可以有不同能力的后端。
+在 [platform/mod.rs](../src/platform/mod.rs) 选择 `Native`，按实际映射范围选择后端。`Platform::application` 只组装对象，`Backend::link_capability` 只报告能力，两者都要能在无设备权限和图形会话的情况下运行，保证 `--help` 可用。
 
 | 能力 | 前端行为 | 后端责任 |
 | --- | --- | --- |
-| `IndependentOnly` | 逐把显示，不提供联动入口 | 默认能力。实现枚举和单设备改键 |
-| `Switchable` | 可在独立和联动间切换 | Linux 当前使用。实现 `update_all` 和单设备改键，联动策略留在托盘 |
-| `LinkedOnly` | 固定显示一个共享开关 | 可暴露一个逻辑键盘，`update_all` 执行一次系统级变更。固定联动由系统能力决定 |
+| `IndependentOnly` | 逐把显示，不提供联动入口 | 默认能力。实现 `Backend`，对不支持的批量请求明确报错 |
+| `Switchable` | 可在独立和联动间切换 | Linux 使用。`Backend::update` 在一次事务中处理一个或全部目标，联动策略留在托盘 |
+| `LinkedOnly` | 固定显示一个共享开关或诊断 | 用 `SystemWide<S>` 包装一个系统设置，无需枚举物理键盘或跟踪热插拔 |
 
-**未来的 Windows 后端。** 若选择注册表的机器级映射，使用 `LinkedOnly`，使单一逻辑键盘和批量操作指向同一设置。保留无关映射，明确区分已写入和已生效。需要重启时返回 `ApplyResult::RestartRequired`，后续快照也要报告待重启状态。无法核实的实时值保持未知，不能从注册表目标直接推断。
+### 接入一个系统级设置
 
-**未来的 macOS 后端。** 先验证系统接口能否按设备读回、持久化以及何时生效，再选择能力。两个平台当前均使用 [unsupported.rs](../src/platform/unsupported.rs)，没有实际改键功能。新增实现时在 `platform/mod.rs` 选择平台类型，并提供各自的 `Backend` 和 `Authorization`。保持 CLI 和 Presenter 不依赖平台 API。
+[system_wide.rs](../src/platform/system_wide.rs) 将系统设置表示为唯一的逻辑键盘 `system`。`capswap on`、`capswap on system` 和 `capswap on --all` 都只执行一次写入。其他 ID 会在进入写事务前被拒绝。CLI 帮助和托盘会自动适配这个范围。
+
+平台只需为原生设置实现 `SystemSetting` 的两个方法。
+
+1. `read` 返回 `State`，分别报告 `configured`、`mapping` 和 `restart_required`。无法核实实时值时返回带原因的 `Mapping::Unknown`。
+2. `update` 在原生写事务内调用一次 `resolve(live)?`，获得目标值。解析失败就终止。后端还要检查原生数据、保护无关映射、写入并报告 `ApplyResult`。需要重启时返回 `RestartRequired`，后续快照仍由系统状态决定，不缓存预期值。
+
+### 授权与桌面集成
+
+快速、无需弹窗的本地操作可直接使用 `Direct`。需要提权或异步执行时，实现 `Authorization`，后台写入用 `pending` 报告进度。仅在支持额外的只读验证时返回 `Verification::Local { can_verify: true }` 并实现 `verify`。否则未知值只显示原因。桌面初始化分别放入 `Platform::prepare_tray` 和 `Platform::tray_created`。Linux 在创建图标前等待托盘宿主，创建后、窗口显示前设置 XDG 应用 ID。
+
+Windows 和 macOS 目前仍使用 [unsupported.rs](../src/platform/unsupported.rs)，不会实际改键。若 Windows 使用机器级注册表映射，可接入 `SystemWide`。macOS 先核实原生设置的作用范围、读回行为和持久化方式，再选择全局或逐设备后端。
 
 ## Arch Linux 打包与安装
 

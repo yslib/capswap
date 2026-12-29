@@ -76,6 +76,22 @@ impl Group {
     /// The group switch always reflects unanimous readback. An unknown or
     /// mixed result has no switch, even when the target itself is known.
     pub fn new(rows: &[Row], target: Option<bool>, expanded: bool) -> Self {
+        // A single native setting has no physical detail rows to expand.
+        // Show its diagnostic on the group itself, even without a live value.
+        if let (None, [row]) = (target, rows) {
+            return Self {
+                checked: row.checked,
+                detail: if row.detail.is_empty() {
+                    "System-wide setting".into()
+                } else {
+                    row.detail.clone()
+                },
+                restart_required: row.restart_required,
+                retry: None,
+                expanded: false,
+                show_details_button: false,
+            };
+        }
         let checked = common(rows);
         let restart = rows.iter().find(|r| r.restart_required);
         let divergent = target.filter(|&value| !rows.is_empty() && Some(value) != checked);

@@ -11,7 +11,7 @@ mod watch;
 
 use super::{Entry, Platform};
 use crate::app::Application;
-use crate::model::{self, Action, ApplyResult, Backend, Keyboard, LinkingCapability, Mapping};
+use crate::model::{Action, ApplyResult, Backend, Keyboard, LinkingCapability, Mapping, Target};
 use discovery::Keyboard as Physical;
 use prompt::Prompt;
 use std::io;
@@ -54,6 +54,10 @@ to enable passwordless CLI and tray access.";
 
     fn prepare_tray() -> io::Result<()> {
         tray::wait_for_tray().map_err(io::Error::other)
+    }
+
+    fn tray_created() -> io::Result<()> {
+        slint::set_xdg_app_id("capswap").map_err(|e| io::Error::other(e.to_string()))
     }
 }
 
@@ -101,12 +105,18 @@ impl Backend for System {
         id == selector || (selector == "internal" && id.starts_with("i8042:"))
     }
 
-    fn update(&self, id: &str, action: Action) -> io::Result<ApplyResult> {
-        update(Some(id), action)
-    }
-
-    fn update_all(&self, action: Action) -> io::Result<ApplyResult> {
-        update(None, action)
+    fn update(&self, target: Target<'_>, action: Action) -> io::Result<ApplyResult> {
+        require_root()?;
+        let dir = rules::lock()?;
+        let devices = discovery::discover()?;
+        let chosen = select_devices(&devices, target)?;
+        let enabled = action.resolve(chosen.iter().map(|k| evdev::inspect(&k.nodes)))?;
+        let changes = rules::Plan::prepare(chosen, enabled)?;
+        // A single transaction spans every physical keyboard and all its nodes.
+        evdev::change(chosen.iter().flat_map(|k| &k.nodes), enabled, || {
+            changes.commit(&dir)
+        })?;
+        Ok(ApplyResult::Applied(enabled))
     }
 
     fn warning(&self) -> Option<&'static str> {
@@ -131,70 +141,12 @@ fn ambiguous(devices: &[Physical], device: &Physical) -> bool {
         != 1
 }
 
-// None explicitly requests all devices. Some("") still requires exactly one.
-fn select_devices<'a>(
-    devices: &'a [Physical],
-    selector: Option<&str>,
-) -> io::Result<Vec<&'a Physical>> {
-    if devices.is_empty() {
-        return Err(io::Error::new(
-            io::ErrorKind::NotFound,
-            "no keyboards connected",
-        ));
-    }
-    let chosen = match selector {
-        None => devices.iter().collect(),
-        Some(id) => vec![model::select(
-            devices
-                .iter()
-                .filter(|k| id.is_empty() || System.matches(&k.id, id)),
-        )?],
-    };
+fn select_devices<'a>(devices: &'a [Physical], target: Target<'_>) -> io::Result<&'a [Physical]> {
+    let chosen = target.select(devices, |k, id| System.matches(&k.id, id))?;
     if chosen.iter().any(|k| ambiguous(devices, k)) {
         return Err(io::Error::other("cannot distinguish keyboard instances"));
     }
     Ok(chosen)
-}
-
-fn toggle_target(maps: impl IntoIterator<Item = io::Result<Mapping>>) -> io::Result<bool> {
-    let mut target = None;
-    for map in maps {
-        let next = match map? {
-            Mapping::Normal => true,
-            Mapping::Swapped => false,
-            _ => {
-                return Err(io::Error::other(
-                    "cannot toggle an inconsistent or custom keymap",
-                ));
-            }
-        };
-        if target
-            .replace(next)
-            .is_some_and(|previous| previous != next)
-        {
-            return Err(io::Error::other(
-                "keyboards differ, use 'on --all' or 'off --all'",
-            ));
-        }
-    }
-    target.ok_or_else(|| io::Error::other("no keyboards connected"))
-}
-
-fn update(selector: Option<&str>, action: Action) -> io::Result<ApplyResult> {
-    require_root()?;
-    let dir = rules::lock()?;
-    let devices = discovery::discover()?;
-    let chosen = select_devices(&devices, selector)?;
-    let target = match action {
-        Action::Set(value) => value,
-        Action::Switch => toggle_target(chosen.iter().map(|k| evdev::inspect(&k.nodes)))?,
-    };
-    let changes = rules::Plan::prepare(&chosen, target)?;
-    // A single transaction spans every physical keyboard and all its nodes.
-    evdev::change(chosen.iter().flat_map(|k| &k.nodes), target, || {
-        changes.commit(&dir)
-    })?;
-    Ok(ApplyResult::Applied(target))
 }
 
 #[cfg(test)]
@@ -271,28 +223,12 @@ mod tests {
             keyboard("usb:a:serial:11", "event8"),
             keyboard("usb:b", "event9"),
         ];
-        assert_eq!(select_devices(&devices, None).unwrap().len(), 2);
-        assert!(select_devices(&devices, Some("")).is_err());
-        assert!(select_devices(&[], None).is_err());
+        assert_eq!(select_devices(&devices, Target::All).unwrap().len(), 2);
+        assert!(select_devices(&devices, Target::Only).is_err());
+        assert!(select_devices(&[], Target::All).is_err());
         devices.push(keyboard("usb:a:serial:22", "event10"));
-        assert!(select_devices(&devices, None).is_err());
-        assert!(select_devices(&devices, Some("usb:a:serial:11")).is_err());
-        assert!(select_devices(&devices, Some("usb:b")).is_ok());
-    }
-
-    #[test]
-    fn switch_all_requires_one_known_value() {
-        use Mapping::{Custom, Mixed, Normal, Swapped};
-        assert!(toggle_target([Ok(Normal), Ok(Normal)]).unwrap());
-        assert!(!toggle_target([Ok(Swapped), Ok(Swapped)]).unwrap());
-        for other in [
-            Swapped,
-            Custom,
-            Mixed,
-            Mapping::Unknown("no permission".into()),
-        ] {
-            assert!(toggle_target([Ok(Normal), Ok(other)]).is_err());
-        }
-        assert!(toggle_target([]).is_err());
+        assert!(select_devices(&devices, Target::All).is_err());
+        assert!(select_devices(&devices, Target::Id("usb:a:serial:11")).is_err());
+        assert!(select_devices(&devices, Target::Id("usb:b")).is_ok());
     }
 }

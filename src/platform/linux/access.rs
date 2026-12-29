@@ -3,7 +3,7 @@
 pub(super) mod admin;
 
 use super::{effective_uid, files::protected_file, require_root};
-use crate::model::{Action, Dispatch, Mode, Operation};
+use crate::model::{Action, Dispatch, Mode, Operation, Target};
 use crate::platform::Entry;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -43,23 +43,32 @@ pub(super) fn pkexec(installed: Option<&Path>) -> io::Result<process::Command> {
 
 // Keep the installed helper's wire format stable. Only keyboard operations can
 // be represented here, and no other arguments from the caller are forwarded.
-fn helper_args(operation: Operation<'_>) -> (&'static str, &str) {
-    let (action, id) = match operation {
-        Operation::List(None) => return ("list", ""),
-        Operation::List(Some(id)) => return ("status", id),
-        Operation::Update(action, id) => (action, id),
-        Operation::All(action) => (action, "--all"),
+fn helper_args(operation: Operation<'_>) -> (&'static str, Option<&str>) {
+    let (action, target) = match operation {
+        Operation::List(None) => return ("list", None),
+        Operation::List(Some(id)) => return ("status", Some(id)),
+        Operation::Update(action, target) => (action, target),
     };
     let verb = match action {
         Action::Set(true) => "on",
         Action::Set(false) => "off",
         Action::Switch => "switch",
     };
-    (verb, id)
+    let selector = match target {
+        Target::Only => None,
+        Target::Id(id) => Some(id),
+        Target::All => Some("--all"),
+    };
+    (verb, selector)
 }
 
-fn validate_id(id: &str) -> io::Result<()> {
-    if id.starts_with('-')
+fn validate_selector(operation: Operation<'_>) -> io::Result<()> {
+    let id = match operation {
+        Operation::List(None) | Operation::Update(_, Target::Only | Target::All) => return Ok(()),
+        Operation::List(Some(id)) | Operation::Update(_, Target::Id(id)) => id,
+    };
+    if id.is_empty()
+        || id.starts_with('-')
         || !id
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b':' | b'-'))
@@ -82,8 +91,7 @@ pub(super) fn command(
         (Mode::Blocking, _) if root => return Ok(None),
         (Mode::Blocking, Operation::List(_)) if helper.is_none() => return Ok(None),
         (Mode::Blocking, _) => {}
-        (Mode::Background, Operation::All(Action::Set(_))) => {}
-        (Mode::Background, Operation::Update(Action::Set(_), id)) if !id.is_empty() => {}
+        (Mode::Background, Operation::Update(Action::Set(_), Target::Id(_) | Target::All)) => {}
         (Mode::Background, _) => {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
@@ -91,15 +99,10 @@ pub(super) fn command(
             ));
         }
     }
-    let (verb, id) = helper_args(operation);
-    if !matches!(operation, Operation::All(_)) {
-        validate_id(id)?;
-    }
+    validate_selector(operation)?;
+    let (verb, selector) = helper_args(operation);
     let mut child = pkexec(helper)?;
-    child.arg(verb);
-    if !id.is_empty() {
-        child.arg(id);
-    }
+    child.arg(verb).args(selector);
     Ok(Some(child))
 }
 
@@ -132,10 +135,7 @@ pub(super) fn outcome(
 fn restricted(args: &[String]) -> io::Result<Operation<'_>> {
     let operation = Operation::parse(args)
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "invalid helper operation"))?;
-    match operation {
-        Operation::List(None) | Operation::All(_) => {}
-        Operation::List(Some(id)) | Operation::Update(_, id) => validate_id(id)?,
-    }
+    validate_selector(operation)?;
     Ok(operation)
 }
 
@@ -182,7 +182,7 @@ mod tests {
     #[test]
     fn only_opted_in_reads_and_non_root_changes_delegate() {
         let read = Operation::List(None);
-        let write = Operation::Update(Action::Switch, "internal");
+        let write = Operation::Update(Action::Switch, Target::Id("internal"));
         for helper in [None, Some(Path::new(PROGRAM))] {
             let delegates = |op, root| command(op, Mode::Blocking, root, helper).unwrap().is_some();
             assert!(delegates(write, false));
@@ -197,16 +197,30 @@ mod tests {
         for (op, args) in [
             (Operation::List(None), &["list"][..]),
             (Operation::List(Some("internal")), &["status", "internal"]),
-            (Operation::Update(Action::Switch, ""), &["switch"]),
-            (Operation::All(Action::Set(true)), &["on", "--all"]),
-            (Operation::All(Action::Set(false)), &["off", "--all"]),
-            (Operation::All(Action::Switch), &["switch", "--all"]),
+            (Operation::Update(Action::Switch, Target::Only), &["switch"]),
+            (Operation::Update(Action::Set(true), Target::Only), &["on"]),
             (
-                Operation::Update(Action::Set(true), "usb:a:1"),
+                Operation::Update(Action::Set(true), Target::All),
+                &["on", "--all"],
+            ),
+            (
+                Operation::Update(Action::Set(false), Target::All),
+                &["off", "--all"],
+            ),
+            (
+                Operation::Update(Action::Switch, Target::All),
+                &["switch", "--all"],
+            ),
+            (
+                Operation::Update(Action::Switch, Target::Id("usb:a:1")),
+                &["switch", "usb:a:1"],
+            ),
+            (
+                Operation::Update(Action::Set(true), Target::Id("usb:a:1")),
                 &["on", "usb:a:1"],
             ),
             (
-                Operation::Update(Action::Set(false), "i8042:serio0"),
+                Operation::Update(Action::Set(false), Target::Id("i8042:serio0")),
                 &["off", "i8042:serio0"],
             ),
         ] {
@@ -215,7 +229,7 @@ mod tests {
                 if matches!(mode, Mode::Background)
                     && !matches!(
                         op,
-                        Operation::Update(Action::Set(_), _) | Operation::All(Action::Set(_))
+                        Operation::Update(Action::Set(_), Target::Id(_) | Target::All)
                     )
                 {
                     assert!(launch.is_err());
@@ -231,13 +245,19 @@ mod tests {
                 assert_eq!(restricted(&tail).unwrap(), op);
             }
         }
-        for op in [
-            Operation::Update(Action::Set(true), ""),
-            Operation::Update(Action::Set(true), "--all"),
-            Operation::All(Action::Switch),
-            Operation::Update(Action::Switch, "usb:a:1"),
-        ] {
-            assert!(command(op, Mode::Background, false, None).is_err());
+    }
+
+    #[test]
+    fn an_explicit_id_cannot_become_an_omitted_or_collective_selector() {
+        for id in ["", "--all"] {
+            for operation in [
+                Operation::List(Some(id)),
+                Operation::Update(Action::Set(true), Target::Id(id)),
+            ] {
+                for mode in [Mode::Blocking, Mode::Background] {
+                    assert!(command(operation, mode, false, Some(Path::new(PROGRAM))).is_err());
+                }
+            }
         }
     }
 
@@ -245,7 +265,7 @@ mod tests {
     fn denied_reads_keep_the_local_inventory_but_writes_never_retry() {
         for op in [
             Operation::List(None),
-            Operation::Update(Action::Switch, "internal"),
+            Operation::Update(Action::Switch, Target::Id("internal")),
         ] {
             assert_eq!(outcome(op, Ok(Some(0))).unwrap(), Dispatch::Delegated);
             assert!(outcome(op, Ok(Some(1))).is_err());
@@ -304,6 +324,8 @@ mod tests {
             &["switch", "--help"],
             &["on", "--all", "internal"],
             &["status", "--all"],
+            &["status", ""],
+            &["off", ""],
             &["on", "--all=true"],
             &["off", "a", "b"],
             &["status", "a\nb"],

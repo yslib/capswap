@@ -15,6 +15,14 @@ pub(crate) enum Mapping {
 }
 
 impl Mapping {
+    pub fn swapped(&self) -> Option<bool> {
+        match self {
+            Self::Normal => Some(false),
+            Self::Swapped => Some(true),
+            Self::Custom | Self::Unknown(_) | Self::Mixed => None,
+        }
+    }
+
     pub fn label(&self) -> &'static str {
         match self {
             Self::Normal => "off",
@@ -55,14 +63,64 @@ pub(crate) enum Action {
     Switch,
 }
 
+impl Action {
+    /// Resolve the requested value inside the backend's write transaction.
+    /// Explicit sets don't consume the iterator. Preflight still belongs to the backend.
+    pub fn resolve(self, live: impl IntoIterator<Item = io::Result<Mapping>>) -> io::Result<bool> {
+        if let Self::Set(value) = self {
+            return Ok(value);
+        }
+        let mut target = None;
+        for mapping in live {
+            let next = !mapping?.swapped().ok_or_else(|| {
+                io::Error::other("cannot toggle an inconsistent or custom keymap")
+            })?;
+            if target
+                .replace(next)
+                .is_some_and(|previous| previous != next)
+            {
+                return Err(io::Error::other(
+                    "keyboards differ, use 'on --all' or 'off --all'",
+                ));
+            }
+        }
+        target.ok_or_else(|| io::Error::other("no keyboards connected"))
+    }
+}
+
+/// An omitted selector must never widen to a batch, even after delegation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Target<'a> {
+    Only,
+    Id(&'a str),
+    All,
+}
+
+impl Target<'_> {
+    /// Select from the inventory the backend has just acquired for this write.
+    pub fn select<T>(self, devices: &[T], matches: impl Fn(&T, &str) -> bool) -> io::Result<&[T]> {
+        if devices.is_empty() {
+            return Err(io::Error::new(
+                io::ErrorKind::NotFound,
+                "no keyboards connected",
+            ));
+        }
+        match self {
+            Self::Only => select_unique(devices.iter()).map(std::slice::from_ref),
+            Self::Id(id) => {
+                select_unique(devices.iter().filter(|k| matches(k, id))).map(std::slice::from_ref)
+            }
+            Self::All => Ok(devices),
+        }
+    }
+}
+
 /// Only these operations may be delegated. Administrative commands and
 /// application lifecycle requests are deliberately outside this type.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Operation<'a> {
     List(Option<&'a str>),
-    Update(Action, &'a str),
-    /// A one-shot change to all connected keyboards. Does not link processes.
-    All(Action),
+    Update(Action, Target<'a>),
 }
 
 impl<'a> Operation<'a> {
@@ -81,11 +139,13 @@ impl<'a> Operation<'a> {
                     "switch" => Action::Switch,
                     _ => Action::Set(command == "on"),
                 };
-                match selector {
-                    Some("--all") => Some(Self::All(action)),
-                    Some(id) if !valid(id) => None,
-                    _ => Some(Self::Update(action, selector.unwrap_or_default())),
-                }
+                let target = match selector {
+                    None => Target::Only,
+                    Some("--all") => Target::All,
+                    Some(id) if valid(id) => Target::Id(id),
+                    Some(_) => return None,
+                };
+                Some(Self::Update(action, target))
             }
             _ => None,
         }
@@ -102,17 +162,11 @@ pub(crate) enum LinkingCapability {
 
 pub(crate) trait Backend {
     fn keyboards(&self) -> io::Result<Vec<Keyboard>>;
-    fn update(&self, id: &str, action: Action) -> io::Result<ApplyResult>;
+    fn update(&self, target: Target<'_>, action: Action) -> io::Result<ApplyResult>;
 
+    /// Also used by CLI help. This must not require access to the keyboard.
     fn link_capability(&self) -> LinkingCapability {
         LinkingCapability::IndependentOnly
-    }
-
-    fn update_all(&self, _action: Action) -> io::Result<ApplyResult> {
-        Err(io::Error::new(
-            io::ErrorKind::Unsupported,
-            "batch updates are not available",
-        ))
     }
 
     /// Platform-specific aliases are in addition to exact device IDs.
@@ -140,7 +194,7 @@ pub(crate) enum Dispatch {
 
 #[allow(dead_code, reason = "only platforms with a reader stream live results")]
 pub(crate) enum Verification {
-    Local,
+    Local { can_verify: bool },
     Waiting,
     Live(Vec<Keyboard>),
 }
@@ -151,13 +205,22 @@ pub(crate) trait Authorization {
     fn delegate(&mut self, operation: Operation<'_>, mode: Mode) -> io::Result<Dispatch>;
 
     fn panel_opened(&mut self) {}
-    fn verify(&mut self) -> io::Result<()>;
-    fn verification(&mut self) -> io::Result<Verification>;
-    fn pending(&mut self) -> io::Result<bool>;
+
+    fn verify(&mut self) -> io::Result<()> {
+        Err(io::ErrorKind::Unsupported.into())
+    }
+
+    fn verification(&mut self) -> io::Result<Verification> {
+        Ok(Verification::Local { can_verify: false })
+    }
+
+    fn pending(&mut self) -> io::Result<bool> {
+        Ok(false)
+    }
 }
 
 // Never silently pick the first device when no selector or an alias matches several.
-pub(crate) fn select<T>(mut candidates: impl Iterator<Item = T>) -> io::Result<T> {
+pub(crate) fn select_unique<T>(mut candidates: impl Iterator<Item = T>) -> io::Result<T> {
     let device = candidates.next().ok_or_else(|| {
         io::Error::new(
             io::ErrorKind::NotFound,
@@ -178,13 +241,43 @@ mod tests {
     use super::*;
 
     #[test]
+    fn explicit_values_do_not_depend_on_a_live_read() {
+        for value in [true, false] {
+            let never = std::iter::once_with(|| panic!("unexpected read"));
+            assert_eq!(Action::Set(value).resolve(never).unwrap(), value);
+        }
+    }
+
+    #[test]
+    fn switching_requires_one_consistent_live_value() {
+        use Mapping::{Custom, Mixed, Normal, Swapped};
+        let toggle = Action::Switch;
+        assert!(toggle.resolve([Ok(Normal), Ok(Normal)]).unwrap());
+        assert!(!toggle.resolve([Ok(Swapped), Ok(Swapped)]).unwrap());
+        for other in [
+            Swapped,
+            Custom,
+            Mixed,
+            Mapping::Unknown("no permission".into()),
+        ] {
+            assert!(toggle.resolve([Ok(Normal), Ok(other)]).is_err());
+        }
+        assert!(toggle.resolve([]).is_err());
+        let denied = io::ErrorKind::PermissionDenied;
+        assert_eq!(
+            toggle.resolve([Err(denied.into())]).unwrap_err().kind(),
+            denied
+        );
+    }
+
+    #[test]
     fn selectors_never_pick_an_arbitrary_device() {
         let ids = ["a", "b", "b"];
-        let pick = |key| select(ids.into_iter().filter(|id| *id == key));
+        let pick = |key| select_unique(ids.into_iter().filter(|id| *id == key));
         assert_eq!(pick("a").unwrap(), "a");
         assert!(pick("b").is_err());
         assert!(pick("missing").is_err());
-        assert!(select(ids.iter()).is_err());
-        assert_eq!(*select(ids[..1].iter()).unwrap(), "a");
+        assert!(select_unique(ids.iter()).is_err());
+        assert_eq!(*select_unique(ids[..1].iter()).unwrap(), "a");
     }
 }

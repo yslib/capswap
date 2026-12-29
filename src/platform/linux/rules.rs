@@ -68,7 +68,7 @@ pub(super) fn lock() -> io::Result<File> {
 pub(super) struct Plan(Vec<Edit>);
 
 impl Plan {
-    pub fn prepare(keyboards: &[&Keyboard], on: bool) -> io::Result<Self> {
+    pub fn prepare(keyboards: &[Keyboard], on: bool) -> io::Result<Self> {
         let mut changes = Vec::new();
         for keyboard in keyboards {
             let path = path(Path::new(DIR), keyboard);
