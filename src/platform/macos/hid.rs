@@ -1,17 +1,41 @@
 //! Access the individual HID services, never the global event system property.
-use super::keyboard::{MODIFIERS, identifier, label, live_map, primary_keyboard};
+use super::keyboard::{MODIFIERS, USER_MAP, identifier, label, live_map, primary_keyboard};
 use super::{Device, Layer, Service, keymap::KeyMap, saved};
-use objc2_core_foundation::{CFBoolean, CFNumber, CFRetained, CFString, CFType};
+use libloading::os::unix::Library;
+use objc2_core_foundation::{
+    CFAllocator, CFBoolean, CFDictionary, CFNumber, CFRetained, CFString, CFType,
+};
 use objc2_io_kit::{IOHIDEventSystemClient, IOHIDServiceClient};
 use std::io;
+use std::ptr::NonNull;
 
-const USER_MAP: &str = "UserKeyMapping";
+// IOHIDFamily's HIDEventSystemClient.h defines Passive (2) for service
+// properties. Simple (4) restricts which properties can be read or written.
+// No event callbacks, scheduling or input monitoring are needed.
+fn passive_client() -> Option<CFRetained<IOHIDEventSystemClient>> {
+    type Create = unsafe extern "C-unwind" fn(
+        Option<&CFAllocator>,
+        u32,
+        Option<&CFDictionary>,
+    ) -> Option<NonNull<IOHIDEventSystemClient>>;
+    const PASSIVE: u32 = 2;
+    let library = Library::this();
+    // SAFETY: IOKit is already linked. Its optional CreateWithType follows
+    // the CF Create rule. Null allocator and attributes select the defaults.
+    unsafe {
+        let create = library
+            .get::<Create>(b"IOHIDEventSystemClientCreateWithType")
+            .ok()?;
+        Some(CFRetained::from_raw(create(None, PASSIVE, None)?))
+    }
+}
 
 pub(super) struct Hid {
     preference: Option<String>,
     service: CFRetained<IOHIDServiceClient>,
     // The service clients belong to the event system connection.
     _client: CFRetained<IOHIDEventSystemClient>,
+    passive: bool,
 }
 
 fn number(value: &CFType) -> Option<i64> {
@@ -26,7 +50,9 @@ fn flag(value: &CFType) -> bool {
 }
 
 pub(super) fn discover() -> io::Result<Vec<Device<Hid>>> {
-    let client = IOHIDEventSystemClient::new_simple_client(None);
+    let client = passive_client();
+    let passive = client.is_some();
+    let client = client.unwrap_or_else(|| IOHIDEventSystemClient::new_simple_client(None));
     let services = client
         .services()
         .ok_or_else(|| io::Error::other("cannot list HID services"))?;
@@ -69,6 +95,7 @@ pub(super) fn discover() -> io::Result<Vec<Device<Hid>>> {
                 preference: saved::key(&service),
                 service,
                 _client: client.clone(),
+                passive,
             },
         });
     }
@@ -106,14 +133,26 @@ impl Service for Hid {
         if layer == Layer::Saved {
             return saved::read_cached(self.preference()?);
         }
-        let modifiers = live_map(self.map(MODIFIERS)?, self.map(USER_MAP)?)?;
-        if self
-            .service
-            .property(&CFString::from_str("PrimaryUsage"))
-            .as_deref()
-            .and_then(number)
-            != Some(6)
-        {
+        let modifiers = live_map(self.map(MODIFIERS)?, self.map(USER_MAP)?, || {
+            let debug = self
+                .service
+                .property(&CFString::from_str("ServiceFilterDebug"))
+                .ok_or_else(|| {
+                    io::Error::other(if self.passive {
+                        "keyboard filter unavailable on passive client"
+                    } else {
+                        "passive HID client unavailable, limited property access"
+                    })
+                })?;
+            KeyMap::filter_maps(&debug)
+        })?;
+        let integer = |key| {
+            self.service
+                .property(&CFString::from_str(key))
+                .as_deref()
+                .and_then(number)
+        };
+        if !primary_keyboard(integer("PrimaryUsagePage"), integer("PrimaryUsage")) {
             return Err(io::Error::other("HID keyboard unavailable"));
         }
         Ok(Some(modifiers))

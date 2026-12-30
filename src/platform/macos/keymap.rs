@@ -47,6 +47,18 @@ impl KeyMap {
         self.0.is_empty()
     }
 
+    /// A filter snapshot has source and destination usages only. Never use
+    /// it to reconstruct another remapper's original property dictionaries.
+    pub fn into_modifier_map(mut self) -> io::Result<Self> {
+        if self.0.iter().any(|p| !matches!(p.src, CAPS | LEFT_CTRL)) {
+            return Err(io::Error::other(
+                "unrelated modifiers require the original HID table",
+            ));
+        }
+        self.0.sort_by_key(|p| p.src);
+        Ok(self)
+    }
+
     pub fn mapping(&self) -> Mapping {
         let dest = |key| self.0.iter().find(|p| p.src == key).map_or(key, |p| p.dst);
         match (dest(CAPS), dest(LEFT_CTRL)) {

@@ -5,6 +5,7 @@ use crate::model::Mapping;
 use std::io;
 
 pub(super) const MODIFIERS: &str = "HIDKeyboardModifierMappingPairs";
+pub(super) const USER_MAP: &str = "UserKeyMapping";
 
 pub(super) fn label(name: &str) -> String {
     name.split(|c: char| c.is_whitespace() || c.is_control())
@@ -45,18 +46,34 @@ pub(super) fn identifier(
     format!("session:{registry:x}")
 }
 
-pub(super) fn live_map(modifiers: Option<KeyMap>, user_map: Option<KeyMap>) -> io::Result<KeyMap> {
-    // A null modifier property cannot prove that the live table is empty.
-    // This applies to verification after clearing the last pair as well.
-    let modifiers =
-        modifiers.ok_or_else(|| io::Error::other(format!("cannot read {MODIFIERS}")))?;
-    // UserKeyMapping is optional (TN2450) and applied after the modifier table.
-    if user_map.is_some_and(|map| map.mapping() != Mapping::Normal) {
-        return Err(io::Error::other(
-            "conflicting UserKeyMapping for Caps Lock or Left Ctrl",
-        ));
+pub(super) fn live_map(
+    modifiers: Option<KeyMap>,
+    user_map: Option<KeyMap>,
+    filter: impl FnOnce() -> io::Result<(KeyMap, KeyMap)>,
+) -> io::Result<KeyMap> {
+    // The HID filter applies UserKeyMapping last. A conflict in either
+    // observation vetoes the change, even if the other source is empty.
+    let check = |map: &KeyMap| {
+        if map.mapping() != Mapping::Normal {
+            return Err(io::Error::other(format!(
+                "conflicting {USER_MAP} for Caps Lock or Left Ctrl"
+            )));
+        }
+        Ok(())
+    };
+    if let Some(user) = user_map {
+        check(&user)?;
     }
-    Ok(modifiers)
+    if let Some(map) = modifiers {
+        return Ok(map);
+    }
+
+    // A null property alone says nothing about the active map. Require an
+    // explicit table from this service's keyboard filter, including on clear.
+    let (modifiers, user) =
+        filter().map_err(|e| io::Error::new(e.kind(), format!("cannot read {MODIFIERS} ({e})")))?;
+    check(&user)?;
+    modifiers.into_modifier_map()
 }
 
 #[cfg(test)]
@@ -64,18 +81,44 @@ mod tests {
     use super::*;
 
     #[test]
-    fn live_map_requires_modifiers_but_user_mapping_is_optional() {
-        let empty = KeyMap::default();
-        for user in [None, Some(empty.clone())] {
-            let err = live_map(None, user.clone()).unwrap_err();
-            assert!(err.to_string().contains(MODIFIERS));
-            let map = live_map(Some(empty.clone()), user).unwrap();
-            assert_eq!(map.mapping(), Mapping::Normal);
+    fn native_arrays_take_priority_and_preserve_every_dictionary() {
+        for map in [
+            KeyMap::default(),
+            KeyMap::default().changed(true).unwrap(),
+            KeyMap::unrelated(0x7_0000_00e4),
+        ] {
+            for user in [None, Some(KeyMap::default())] {
+                let live = live_map(Some(map.clone()), user, || panic!("unnecessary fallback"));
+                assert_eq!(live.unwrap(), map);
+            }
         }
-        let swapped = empty.changed(true).unwrap();
-        assert_eq!(live_map(Some(swapped.clone()), None).unwrap(), swapped);
-        for conflict in [swapped, KeyMap::custom()] {
-            assert!(live_map(Some(empty.clone()), Some(conflict)).is_err());
+    }
+
+    #[test]
+    fn missing_property_needs_a_positive_filter_read_even_for_off() {
+        for map in [KeyMap::default(), KeyMap::default().changed(true).unwrap()] {
+            let live = live_map(None, None, || Ok((map.clone(), KeyMap::default())));
+            assert_eq!(live.unwrap(), map);
+        }
+        let error = live_map(None, None, || Err(io::Error::other("no filter"))).unwrap_err();
+        assert!(error.to_string().contains(MODIFIERS));
+        assert!(error.to_string().contains("no filter"));
+        // Filter records omit the original dictionaries of unrelated remaps.
+        let other = KeyMap::unrelated(0x7_0000_00e4);
+        assert!(live_map(None, None, || Ok((other, KeyMap::default()))).is_err());
+    }
+
+    #[test]
+    fn either_user_mapping_can_block_the_filter_fallback() {
+        for conflict in [KeyMap::default().changed(true).unwrap(), KeyMap::custom()] {
+            for map in [None, Some(KeyMap::default())] {
+                let err = live_map(map, Some(conflict.clone()), || {
+                    panic!("already in conflict")
+                });
+                assert!(err.unwrap_err().to_string().contains(USER_MAP));
+            }
+            let err = live_map(None, None, || Ok((KeyMap::default(), conflict)));
+            assert!(err.unwrap_err().to_string().contains(USER_MAP));
         }
     }
 

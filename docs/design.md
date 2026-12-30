@@ -103,7 +103,11 @@ CLI 查询以制表符分隔，列顺序为 `ID`、`SAVED`、`LIVE`、`KEYBOARD`
 
 枚举时对整个偏好域同步一次，成功后各键盘从同一份缓存读取。已找到偏好键且尚未保存过修饰键时，`SAVED` 为 `off`。如果系统偏好无法读取，或其中已有这两个键的自定义映射，托盘仍显示能读到的实时值，但禁用该键盘的开关和涉及它的批量操作。联动期间新接入的键盘会等到可编辑时才判断是否跟随。
 
-**实时映射。** 通过 `IOHIDServiceClient` 读写每个键盘服务的 `HIDKeyboardModifierMappingPairs`。有效的空数组表示默认映射。如果主属性返回 `NULL`，无法确认实时值，报告 `unknown` 并阻止写入。清空后的验证也遵守这一规则。可选属性 `UserKeyMapping` 允许缺失。Caps Lock 和左 Ctrl 的 HID 值分别为 `0x700000039` 和 `0x7000000e0`。保留右 Ctrl 等其他源键的原始字典。Apple 的 [HID 过滤器](https://github.com/apple-oss-distributions/IOHIDFamily/blob/777ccd9698845aadf711e32d843c8c9b777431d9/IOHIDEventSystemPlugIns/IOHIDKeyboardFilter.mm#L1708-L1716) 在修饰键映射之后应用 `UserKeyMapping`。若该属性另行改动了这两个源键中的任何一个，报告冲突并拒绝叠加交换。
+**实时映射。** Simple 客户端能枚举键盘，但只允许访问部分属性。后端动态查找 `IOHIDEventSystemClientCreateWithType`，优先使用 [Passive 客户端](https://github.com/apple-oss-distributions/IOHIDFamily/blob/777ccd9698845aadf711e32d843c8c9b777431d9/HID/Headers/HIDEventSystemClient.h#L35-L56) 读写设备属性，无法创建时退回 Simple。两种方式都不订阅按键事件。
+
+优先读取当前服务的 `HIDKeyboardModifierMappingPairs`，空数组表示默认映射。仅在主属性返回 `NULL` 时，才检查同一服务的 `ServiceFilterDebug`。要求唯一的 [IOHIDKeyboardFilter 记录](https://github.com/apple-oss-distributions/IOHIDFamily/blob/777ccd9698845aadf711e32d843c8c9b777431d9/IOHIDEventSystemPlugIns/IOHIDKeyboardFilter.mm#L2755-L2792) 同时包含修饰键和用户映射两张表。过滤器只提供 `Src` 和 `Dst`，无法保留其他修饰键字典中的额外字段，因此存在这类条目时拒绝通过过滤器重建整张表。两个来源都无法核实时保留 `unknown` 并阻止写入。清空后的验证使用相同规则。
+
+直接查询时允许缺少可选属性 `UserKeyMapping`。Caps Lock 和左 Ctrl 的 HID 值分别为 `0x700000039` 和 `0x7000000e0`。保留右 Ctrl 等其他源键的原始字典。Apple 的 [HID 过滤器](https://github.com/apple-oss-distributions/IOHIDFamily/blob/777ccd9698845aadf711e32d843c8c9b777431d9/IOHIDEventSystemPlugIns/IOHIDKeyboardFilter.mm#L1708-L1716) 在修饰键映射之后应用 `UserKeyMapping`。若该属性另行改动了这两个源键中的任何一个，报告冲突并拒绝叠加交换。
 
 [写入流程](../src/platform/macos/mod.rs) 对当前可执行文件加咨询锁，串行化同一安装的写操作。重新枚举并预检所有目标的实时映射和系统偏好，分别保留两者的无关条目。先写入并核实实时值。覆盖或回滚每份系统偏好前重新同步并检查当前值，写入时同步，最后统一同步并复查所有目标。关闭交换后若不再有其他条目，就删除该键盘的系统偏好键。失败时反向尝试恢复两层原值，跳过其他程序已改动的映射。IOKit 和 CFPreferences 之间没有原子提交保证。
 
