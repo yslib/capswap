@@ -2,7 +2,7 @@
 //! The authorized process accepts no input. Its only output is a bounded
 //! snapshot of keyboard identities and keymaps. A closed pipe ends the loop.
 use super::System;
-use crate::model::{Backend, Keyboard, Mapping};
+use crate::model::{Backend, Keyboard, Mapping, WriteAccess};
 use std::io::{self, BufRead, BufReader, Write};
 use std::process::Stdio;
 use std::sync::{Arc, Mutex};
@@ -43,7 +43,7 @@ fn encode(devices: &[Keyboard]) -> String {
                 Mapping::Unknown(error) => clean(error),
                 _ => String::new(),
             };
-            format!(
+            let mut row = format!(
                 "{} {} {} {} {}|{}|{}",
                 k.id,
                 k.mapping.label(),
@@ -56,7 +56,12 @@ fn encode(devices: &[Keyboard]) -> String {
                 clean(&k.name),
                 reason,
                 clean(&k.instance),
-            )
+            );
+            if let WriteAccess::ReadOnly(reason) = &k.access {
+                row.push('|');
+                row.push_str(&clean(reason));
+            }
+            row
         })
         .collect::<Vec<_>>()
         .join("\t")
@@ -74,6 +79,11 @@ fn decode(line: &str) -> io::Result<Vec<Keyboard>> {
             // Older installed helpers sent names without a diagnostic suffix.
             let (item, reason) = item.split_once('|').unwrap_or((item, ""));
             let (reason, instance) = reason.split_once('|').unwrap_or((reason, ""));
+            // Legacy helpers and writable keyboards omit the access suffix.
+            let (instance, access) = match instance.split_once('|') {
+                Some((instance, reason)) => (instance, WriteAccess::ReadOnly(reason.into())),
+                None => (instance, WriteAccess::Writable),
+            };
             let mut fields = item.splitn(5, ' ');
             let id = fields.next().ok_or_else(invalid)?.to_owned();
             let mapping = match fields.next() {
@@ -111,6 +121,7 @@ fn decode(line: &str) -> io::Result<Vec<Keyboard>> {
                 configured,
                 mapping,
                 ambiguous,
+                access,
                 restart_required: false,
             })
         })
@@ -212,11 +223,16 @@ mod tests {
             mapping: Mapping::Swapped,
             configured: Some(false),
             ambiguous: false,
+            access: WriteAccess::Writable,
             restart_required: false,
         };
         let output = encode(&[row.clone(), row.clone()]);
         row.name = "Foo Bar Keyboard".into();
-        assert_eq!(decode(&output).unwrap(), [row.clone(), row]);
+        assert_eq!(decode(&output).unwrap(), [row.clone(), row.clone()]);
+        row.access = WriteAccess::ReadOnly("cannot\tedit|native\nsetting".into());
+        let snapshot = encode(std::slice::from_ref(&row));
+        row.access = WriteAccess::ReadOnly("cannot edit native setting".into());
+        assert_eq!(decode(&snapshot).unwrap(), [row]);
         let row = Keyboard {
             id: "usb:2".into(),
             instance: "input39".into(),
@@ -224,6 +240,7 @@ mod tests {
             configured: None,
             mapping: Mapping::Unknown("event7 · Permission denied".into()),
             ambiguous: false,
+            access: WriteAccess::Writable,
             restart_required: false,
         };
         let snapshot = encode(std::slice::from_ref(&row));

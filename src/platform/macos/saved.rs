@@ -61,7 +61,7 @@ fn domain() -> (&'static CFString, &'static CFString, &'static CFString) {
     }
 }
 
-fn sync() -> io::Result<()> {
+pub(super) fn sync() -> io::Result<()> {
     let (app, user, host) = domain();
     if CFPreferencesSynchronize(app, user, host) {
         Ok(())
@@ -72,8 +72,8 @@ fn sync() -> io::Result<()> {
     }
 }
 
-pub(super) fn read(key: &str) -> io::Result<Option<KeyMap>> {
-    sync()?;
+// The caller synchronizes the shared domain once per batch of reads.
+pub(super) fn read_cached(key: &str) -> io::Result<Option<KeyMap>> {
     let (app, user, host) = domain();
     CFPreferencesCopyValue(&CFString::from_str(key), app, user, host)
         .as_deref()

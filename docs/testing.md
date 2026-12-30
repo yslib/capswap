@@ -2,15 +2,23 @@
 
 ## macOS
 
-Build with `cargo build --release --locked` and run `cargo xtask check`. The [backend tests](../src/platform/macos/tests.rs) use simulated services and in-memory preferences. The [mapping tests](../src/platform/macos/keymap.rs) round-trip native Core Foundation dictionaries. Neither changes a real keyboard.
+Build with `cargo build --release --locked` and run `cargo xtask check`. The [backend tests](../src/platform/macos/tests.rs) use simulated services and in-memory preferences. These tests and the [HID checks](../src/platform/macos/keyboard.rs) also run on Linux and Windows with `cargo test --locked platform::macos`. On a Mac the [native property tests](../src/platform/macos/keymap/property.rs) additionally round-trip Core Foundation dictionaries. None changes a real keyboard.
 
 For read-only checks, compare `./target/release/capswap list` with the **Services** section of `hidutil list --matching keyboard`. A composite keyboard with a separate media interface should appear once. Check individual IDs with `./target/release/capswap status ID`. Compare LIVE with `hidutil property --matching keyboard --get HIDKeyboardModifierMappingPairs`. Check for conflicts with `hidutil property --matching keyboard --get UserKeyMapping`. Compare SAVED with the corresponding `com.apple.keyboard.modifiermapping.*` entry in `defaults -currentHost read -g`.
 
-For a reversible trial, pick a keyboard with both SAVED and LIVE off and no other modifier remaps. Record its original mapping first. Keep a second input method available and release both keys.
+Check a keyboard with untouched Modifier Keys settings, then repeat after resetting the last mapping. Record whether the modifier table is an empty array or null. An empty array should show LIVE off. Null should show LIVE unknown, with no editable switch. A missing `UserKeyMapping` alone should allow a known LIVE value. A missing saved entry under a resolved preference key should show SAVED off. Check `status internal` against the built-in device on a laptop.
+
+For a reversible trial, pick a writable keyboard with both SAVED and LIVE off and no other modifier remaps. Record its original mapping first. Keep a second input method available and release both keys.
 
 1. Run `./target/release/capswap on ID`. Check SAVED and LIVE, then try a Ctrl shortcut with Caps Lock. Left Ctrl should toggle Caps Lock. Check that Right Ctrl, unrelated mappings and the other keyboard are unchanged.
 2. Quit Capswap completely. Reconnect the keyboard and log out and back in. Check the physical keys before restarting any Capswap process. Compare both columns, the HID properties, and the native preference again. No login item or Capswap preferences file should be required.
-3. Run `./target/release/capswap off ID`. Verify the original HID assignments and native preference. When the swap was the only assignment, expect the preference key to disappear. Repeat with two keyboards using the same macOS preference and check that changes are refused.
+3. Run `./target/release/capswap off ID`. Verify the original HID assignments and native preference. When the swap was the only assignment, expect the preference key to disappear. If a clear returns null, expect an unconfirmed change. Recheck the keys and both layers before proceeding.
+
+For the tray, check these cases when hardware permits.
+
+- Connect two devices with distinct IDs sharing one preference. Compare each LIVE reading with the disabled switch. Check the read-only reason in `list`. Both individual and batch changes should be blocked. Disconnect one and confirm the other becomes editable if its mappings are valid.
+- Start **Linked** with two swapped keyboards. Unplug the external one, turn the group off, then reconnect it. When the system restores the saved swap within three seconds, expect a single request to turn it off. After the window, changing the mapping externally should offer **Reapply to all** without repeated writes. Restore the original settings.
+- With multiple keyboards, check opening, closing and toggling during refresh. Note any noticeable pause and the number of attached devices. Domain synchronization still runs on the tray thread.
 
 ## Linux checks without changing the system
 

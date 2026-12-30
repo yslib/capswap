@@ -2,9 +2,10 @@
 mod link;
 mod slint_view;
 
-use crate::app::{Application, Snapshot};
+use crate::app::{Application, Response, Snapshot};
 use crate::model::{
     Action, Authorization, Backend, Keyboard, LinkingCapability, Mapping, Mode, Operation, Target,
+    WriteAccess,
 };
 use link::{Group, Session};
 use std::io;
@@ -19,6 +20,7 @@ struct Row {
     /// None renders as plain text. Never draw an unchecked switch for an
     /// unreadable, partially applied or unrelated mapping.
     checked: Option<bool>,
+    configured: Option<bool>,
     read_only: bool,
 }
 
@@ -60,42 +62,38 @@ struct Presenter<B, A> {
     error: Option<(Instant, String)>,
 }
 
-fn rows(
-    devices: &[Keyboard],
-    write_block_reason: impl Fn(&Keyboard) -> Option<&'static str>,
-) -> Vec<Row> {
+fn rows(devices: &[Keyboard]) -> Vec<Row> {
     devices
         .iter()
         .map(|keyboard| {
             let duplicate = devices.iter().filter(|d| d.name == keyboard.name).count() > 1;
-            let blocked = write_block_reason(keyboard);
             let checked = if keyboard.ambiguous {
                 None
             } else {
                 keyboard.mapping.swapped()
             };
-            let note = match &keyboard.mapping {
-                _ if keyboard.ambiguous => "ambiguous ID",
-                Mapping::Custom => "custom mapping",
-                Mapping::Mixed => "mixed",
-                Mapping::Unknown(reason) => reason.as_str(),
-                _ if keyboard.restart_required => "",
-                _ if let Some(reason) = blocked => reason,
-                _ if keyboard.configured.is_some() && checked != keyboard.configured => {
-                    "differs from saved"
+            let mut notes = Vec::new();
+            if duplicate {
+                notes.push(keyboard.id.as_str());
+            }
+            match &keyboard.mapping {
+                _ if keyboard.ambiguous => notes.push("ambiguous ID"),
+                Mapping::Custom => notes.push("custom mapping"),
+                Mapping::Mixed => notes.push("mixed"),
+                Mapping::Unknown(reason) => notes.push(reason),
+                _ if !keyboard.restart_required
+                    && keyboard.configured.is_some()
+                    && checked != keyboard.configured =>
+                {
+                    notes.push("differs from saved");
                 }
-                _ => "",
-            };
-            let mut detail = match (duplicate, note.is_empty()) {
-                (true, false) => format!("{} · {note}", keyboard.id),
-                (true, true) => keyboard.id.clone(),
-                (false, _) => note.to_owned(),
-            };
+                _ => {}
+            }
+            if let WriteAccess::ReadOnly(reason) = &keyboard.access {
+                notes.push(reason);
+            }
             if keyboard.restart_required {
-                if !detail.is_empty() {
-                    detail.push_str(" · ");
-                }
-                detail.push_str(match keyboard.configured {
+                notes.push(match keyboard.configured {
                     Some(true) => "Restart required to turn on",
                     Some(false) => "Restart required to turn off",
                     None => "Restart required",
@@ -105,9 +103,10 @@ fn rows(
                 id: keyboard.id.clone(),
                 instance: keyboard.instance.clone(),
                 label: keyboard.name.clone(),
-                detail,
+                detail: notes.join(" · "),
                 checked,
-                read_only: keyboard.restart_required || blocked.is_some(),
+                configured: keyboard.configured,
+                read_only: keyboard.restart_required || keyboard.access != WriteAccess::Writable,
             }
         })
         .collect()
@@ -124,15 +123,22 @@ impl<B: Backend, A: Authorization> Presenter<B, A> {
     }
 
     fn refresh(&mut self) -> io::Result<Panel> {
+        match self.app.pending() {
+            Ok(true) => return Ok(Panel::notice("Waiting for the keyboard change…")),
+            Ok(false) => self.link.finish_pending(true),
+            Err(error) => {
+                self.link.finish_pending(false);
+                return Err(error);
+            }
+        }
         let (devices, offer_verification) = match self.app.snapshot()? {
-            Snapshot::Applying => return Ok(Panel::notice("Waiting for the keyboard change…")),
             Snapshot::Verifying => return Ok(Panel::notice("Verifying live keyboard state…")),
             Snapshot::Ready {
                 devices,
                 offer_verification,
             } => (devices, offer_verification),
         };
-        let rows = rows(&devices, |k| self.app.write_block_reason(k));
+        let rows = rows(&devices);
         let capability = self.app.link_capability();
         let switchable = capability == LinkingCapability::Switchable;
         let can_link = switchable && rows.iter().all(Row::editable);
@@ -140,10 +146,7 @@ impl<B: Backend, A: Authorization> Presenter<B, A> {
             // Never apply an unanswered choice to a different inventory.
             self.link.choosing = false;
         }
-        if let Some(target) = self.link.pending.take() {
-            self.link.target = Some(target);
-        }
-        if let Some((id, target)) = self.link.arrival(&rows) {
+        if let Some((id, target)) = self.link.arrival(&rows, Instant::now()) {
             self.app.execute(
                 Operation::Update(Action::Set(target), Target::Id(id)),
                 Mode::Background,
@@ -174,12 +177,16 @@ impl<B: Backend, A: Authorization> Presenter<B, A> {
             self.link.start(target, &[]);
             return Ok(());
         }
-        self.app.execute(
+        let response = self.app.execute(
             Operation::Update(Action::Set(target), Target::All),
             Mode::Background,
         )?;
         if self.panel.switchable {
-            self.link.submitted(target, &self.panel.rows);
+            match response {
+                Response::Delegated => self.link.submitted(target, &self.panel.rows),
+                Response::Updated(_) => self.link.start(target, &self.panel.rows),
+                Response::Listed(_) => unreachable!("update cannot return a listing"),
+            }
         }
         Ok(())
     }
@@ -234,7 +241,6 @@ impl<B: Backend, A: Authorization> Presenter<B, A> {
             self.error = self.respond(event).err().map(|e| (now, e.to_string()));
         }
         let mut panel = self.refresh().unwrap_or_else(|e| {
-            self.link.pending = None;
             self.error = Some((now, e.to_string()));
             Panel::default()
         });

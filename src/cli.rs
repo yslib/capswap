@@ -1,6 +1,6 @@
 //! Public command syntax and plain-text output. The application runs operations.
 use crate::app::Response;
-use crate::model::{ApplyResult, Keyboard, LinkingCapability, Mapping, Operation};
+use crate::model::{ApplyResult, Keyboard, LinkingCapability, Mapping, Operation, WriteAccess};
 use std::io::{self, Write};
 
 const HELP: &str = "\
@@ -80,6 +80,13 @@ fn print_row(out: &mut impl Write, keyboard: &Keyboard) -> io::Result<()> {
     )?;
     if keyboard.ambiguous {
         write!(out, " (ambiguous ID)")?;
+    }
+    if let WriteAccess::ReadOnly(reason) = &keyboard.access {
+        write!(
+            out,
+            " (read-only · {})",
+            reason.replace(char::is_control, " ")
+        )?;
     }
     if keyboard.restart_required {
         write!(out, " (restart required)")?;
@@ -162,6 +169,7 @@ mod tests {
             mapping: Mapping::Normal,
             configured: Some(true),
             ambiguous: false,
+            access: WriteAccess::Writable,
             restart_required: true,
         };
         let mut out = Vec::new();
@@ -170,6 +178,31 @@ mod tests {
             out,
             b"ID\tSAVED\tLIVE\tKEYBOARD\nglobal\ton\toff\tAll keyboards (restart required)\n"
         );
+    }
+
+    #[test]
+    fn read_only_reason_preserves_live_and_the_four_column_format() {
+        let mut keyboard = Keyboard {
+            id: "hid:1".into(),
+            instance: "1".into(),
+            name: "HHKB".into(),
+            mapping: Mapping::Swapped,
+            configured: Some(false),
+            access: WriteAccess::ReadOnly("shared\tpreference\nkey".into()),
+            ambiguous: false,
+            restart_required: false,
+        };
+        let mut out = Vec::new();
+        print_row(&mut out, &keyboard).unwrap();
+        assert_eq!(
+            out,
+            "hid:1\toff\ton\tHHKB (read-only · shared preference key)\n".as_bytes()
+        );
+        keyboard.configured = None;
+        keyboard.access = WriteAccess::Writable;
+        out.clear();
+        print_row(&mut out, &keyboard).unwrap();
+        assert_eq!(out, b"hid:1\tunknown\ton\tHHKB\n");
     }
 
     #[test]

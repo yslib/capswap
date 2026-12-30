@@ -1,12 +1,10 @@
 //! Access the individual HID services, never the global event system property.
-use super::super::{fingerprint, usable_serial};
+use super::keyboard::{MODIFIERS, identifier, label, live_map, primary_keyboard};
 use super::{Device, Layer, Service, keymap::KeyMap, saved};
-use crate::model::Mapping;
 use objc2_core_foundation::{CFBoolean, CFNumber, CFRetained, CFString, CFType};
 use objc2_io_kit::{IOHIDEventSystemClient, IOHIDServiceClient};
 use std::io;
 
-const MODIFIERS: &str = "HIDKeyboardModifierMappingPairs";
 const USER_MAP: &str = "UserKeyMapping";
 
 pub(super) struct Hid {
@@ -25,19 +23,6 @@ fn flag(value: &CFType) -> bool {
         .downcast_ref::<CFBoolean>()
         .is_some_and(CFBoolean::as_bool)
         || number(value).is_some_and(|n| n != 0)
-}
-
-fn label(name: &str) -> String {
-    name.split(|c: char| c.is_whitespace() || c.is_control())
-        .filter(|part| !part.is_empty())
-        .collect::<Vec<_>>()
-        .join(" ")
-}
-
-// A consumer-control interface can also conform to the keyboard usage
-// (e.g. HHKB-Hybrid). Only touch the primary keyboard service.
-fn primary_keyboard(page: Option<i64>, usage: Option<i64>) -> bool {
-    (page, usage) == (Some(1), Some(6))
 }
 
 pub(super) fn discover() -> io::Result<Vec<Device<Hid>>> {
@@ -91,45 +76,20 @@ pub(super) fn discover() -> io::Result<Vec<Device<Hid>>> {
     Ok(devices)
 }
 
-fn identifier(
-    built_in: bool,
-    vendor: Option<i64>,
-    product: Option<i64>,
-    location: Option<i64>,
-    serial: Option<&str>,
-    registry: i64,
-) -> String {
-    let session = || format!("session:{registry:x}");
-    let (Some(vendor), Some(product)) = (vendor.filter(|&v| v > 0), product) else {
-        return session();
-    };
-    let model = format!("{vendor:04x}:{product:04x}");
-    if built_in {
-        return format!("builtin:{model}");
-    }
-    if let Some(location) = location.filter(|&n| n != 0) {
-        return format!("hid:{model}:{location:08x}");
-    }
-    if let Some(serial) = serial.map(str::trim).filter(|s| usable_serial(s)) {
-        return format!("hid:{model}:serial:{}", fingerprint(serial));
-    }
-    session()
-}
-
 impl Hid {
     fn preference(&self) -> io::Result<&str> {
         self.preference
             .as_deref()
-            .ok_or_else(|| io::Error::other("macOS Modifier Keys preference key unavailable"))
+            .ok_or_else(|| io::Error::other(super::MISSING_KEY))
     }
 
-    fn map(&self, key: &str) -> io::Result<KeyMap> {
+    fn map(&self, key: &str) -> io::Result<Option<KeyMap>> {
         self.service
             .property(&CFString::from_str(key))
             .as_deref()
             .map(KeyMap::parse)
             .transpose()
-            .map(Option::unwrap_or_default)
+            .map_err(|e| io::Error::new(e.kind(), format!("{key}: {e}")))
     }
 }
 
@@ -138,18 +98,15 @@ impl Service for Hid {
         self.preference.as_deref()
     }
 
+    fn sync_preferences(&self) -> io::Result<()> {
+        saved::sync()
+    }
+
     fn read(&self, layer: Layer) -> io::Result<Option<KeyMap>> {
         if layer == Layer::Saved {
-            return saved::read(self.preference()?);
+            return saved::read_cached(self.preference()?);
         }
-        let modifiers = self.map(MODIFIERS)?;
-        // The HID filter applies UserKeyMapping after the modifier table.
-        // Never stack a second swap on top of an existing hidutil mapping.
-        if self.map(USER_MAP)?.mapping() != Mapping::Normal {
-            return Err(io::Error::other(
-                "conflicting UserKeyMapping for Caps Lock or Left Ctrl",
-            ));
-        }
+        let modifiers = live_map(self.map(MODIFIERS)?, self.map(USER_MAP)?)?;
         if self
             .service
             .property(&CFString::from_str("PrimaryUsage"))
@@ -176,33 +133,5 @@ impl Service for Hid {
         } else {
             Err(io::Error::other("macOS rejected the HID modifier change"))
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn composite_keyboard_excludes_the_media_service() {
-        assert!(primary_keyboard(Some(1), Some(6)));
-        assert!(!primary_keyboard(Some(12), Some(1)));
-        assert!(!primary_keyboard(None, Some(6)));
-    }
-
-    #[test]
-    fn physical_slots_survive_reconnection_but_unidentified_services_do_not() {
-        let id = |port, reg| identifier(false, Some(1278), Some(33), Some(port), None, reg);
-        assert_eq!(id(0x120000, 10), "hid:04fe:0021:00120000");
-        assert_eq!(id(1, 10), id(1, 11));
-        assert_ne!(id(1, 10), id(2, 10));
-        assert_ne!(id(0, 10), id(0, 11));
-        let serial = |n| identifier(false, Some(1), Some(2), None, Some(n), 10);
-        assert_ne!(serial("first"), serial("second"));
-        assert!(!serial("first").contains("first"));
-        assert_eq!(serial(" "), "session:a");
-        assert_eq!(serial("00:00:00"), "session:a");
-        assert_eq!(serial("Unknown"), "session:a");
-        assert_eq!(label("ABC\t Keyboard\n\u{1b}"), "ABC Keyboard");
     }
 }

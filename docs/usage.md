@@ -17,8 +17,8 @@ cargo build --release --locked
 Click the double arrow in the menu bar for individual switches or **Linked** mode. To use the CLI examples below, substitute `./target/release/capswap` for `capswap` or put the binary on your PATH. Use the exact ID from `list`, or `internal` for a built-in keyboard. The commands `list` and `status` only read state.
 
 - **SAVED** reads the [macOS Modifier Keys preference](https://support.apple.com/guide/mac-help/change-the-behavior-of-the-modifier-keys-mchlp1011/mac) for the current user and Mac. macOS handles login and reconnection. Capswap has no settings file, login item or restore process.
-- **LIVE** reads the active HID modifier mapping. Capswap changes only Caps Lock and Left Control. The System Settings panel can group both Control keys together. A conflicting `hidutil` swap produces a diagnostic. Capswap leaves that separate mapping untouched.
-- **Keyboard IDs** distinguish connected devices. macOS can share one preference across multiple keyboards, including replacements of the same model on different ports. If two connected keyboards share a preference, Capswap marks both ambiguous and refuses to write. If the private macOS preference lookup is unavailable, SAVED shows `unknown` and changes fail without a local fallback.
+- **LIVE** reads the active HID modifier mapping. Capswap changes only Caps Lock and Left Control. The System Settings panel can group both Control keys together. An empty modifier array reads as off. If the modifier table is missing, LIVE shows `unknown` and changes are blocked. A conflicting `hidutil` swap produces a diagnostic. Capswap leaves that separate mapping untouched.
+- **Keyboard IDs** distinguish connected devices. macOS can share one preference across multiple keyboards, including replacements of the same model on different ports. If two connected keyboards share a preference, Capswap shows each live state, marks both keyboards read-only and explains why. If the private macOS preference lookup is unavailable, SAVED shows `unknown` and changes fail without a local fallback.
 
 To remove Capswap, quit the tray and delete the binary. **macOS keeps the modifier preferences.** To undo a swap, run `capswap off ID` first or use **System Settings → Keyboard → Keyboard Shortcuts → Modifier Keys**. Review both Control keys and any other customizations before changing settings there.
 
@@ -69,7 +69,7 @@ capswap tray
 Click the double-arrow icon to open the switch panel. Closing the panel keeps the tray running. **Quit** stops the tray and any status reader.
 
 - **Independent** starts with one switch per verified keyboard. Clicking **Linked** uses their common live state, or asks for **All on**, **All off** or **Cancel** when they differ. Verify unknown states first.
-- **Linked** shows one shared switch. New keyboards follow the target while the tray runs, even with the panel closed. A change saves each affected keyboard’s own preference where supported. Linux uses polkit for authorization. Expand the group to check individual readings.
+- **Linked** shows one shared switch. New keyboards follow the target while the tray runs, even with the panel closed. A change saves each affected keyboard’s own preference where supported. Linux uses polkit for authorization. Expand the group to check individual readings. If the system restores a saved setting after the initial three-second observation window, use **Reapply to all** to resolve the difference.
 - Returning to **Independent** performs no writes. Current mappings stay in effect. Quitting ends the link and the next tray starts independently. There is no saved link setting or copy of earlier mappings.
 
 ### Command line
@@ -94,6 +94,7 @@ To change all currently attached keyboards once, use `capswap on --all` or `caps
 | --- | --- |
 | SAVED | Saved swap for this keyboard (on), absent (off), or unavailable (unknown) |
 | LIVE on / off | Both keycodes were read back as swapped / normal |
+| read-only | The last column gives the reason. A verified live switch stays visible and disabled |
 | mixed | Interfaces disagree. Inspect them before using an explicit `on` or `off` |
 | custom | At least one key has an unrelated mapping. capswap refuses to overwrite it |
 | unknown | Read failed. Check the node and error shown in the panel or on stderr |

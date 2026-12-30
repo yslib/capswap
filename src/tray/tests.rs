@@ -8,6 +8,7 @@ fn device(id: &str, mapping: Mapping) -> Keyboard {
         instance: id.into(),
         name: "Identical keyboards".into(),
         configured: Some(true),
+        access: WriteAccess::Writable,
         restart_required: false,
         mapping,
         ambiguous: false,
@@ -26,7 +27,7 @@ fn only_known_live_states_render_switches() {
     ];
     devices[2].configured = Some(false);
     devices[5].ambiguous = true;
-    let items = rows(&devices, |_| None);
+    let items = rows(&devices);
     let ticks: Vec<_> = items.iter().map(|r| r.checked).collect();
     assert_eq!(ticks, [None, Some(false), Some(true), None, None, None]);
     assert!(items[0].detail.contains("Permission denied"));
@@ -232,6 +233,7 @@ struct SessionHelper {
     requests: Vec<(Option<String>, bool)>,
     pending: bool,
     denied: bool,
+    fail_read: bool,
 }
 
 impl Authorization for SessionHelper {
@@ -256,6 +258,9 @@ impl Authorization for SessionHelper {
     }
 
     fn verification(&mut self) -> io::Result<Verification> {
+        if std::mem::take(&mut self.fail_read) {
+            return Err(io::Error::other("reader disconnected"));
+        }
         Ok(Verification::Live(self.live.clone()))
     }
 }
@@ -499,6 +504,7 @@ fn system_setting_shows_readback_before_and_after_restart_without_a_helper() {
         state: RefCell::new(State {
             configured: Some(true),
             mapping: Mapping::Unknown("Cannot read live setting".into()),
+            access: WriteAccess::Writable,
             restart_required: false,
         }),
         writes: Cell::new(0),
@@ -516,6 +522,15 @@ fn system_setting_shows_readback_before_and_after_restart_without_a_helper() {
     assert!(p.panel.notice.is_empty());
 
     setting.state.borrow_mut().mapping = Mapping::Normal;
+    setting.state.borrow_mut().access = WriteAccess::ReadOnly("managed setting".into());
+    p.step(Event::Refresh);
+    let group = p.panel.group.as_ref().unwrap();
+    assert_eq!(group.checked, Some(false));
+    assert!(group.read_only && group.detail.contains("managed setting"));
+    p.step(Event::ToggleAll);
+    assert_eq!(setting.writes.get(), 0);
+
+    setting.state.borrow_mut().access = WriteAccess::Writable;
     p.step(Event::Refresh);
     let group = p.panel.group.as_ref().unwrap();
     assert_eq!(group.detail, "differs from saved");
@@ -538,18 +553,15 @@ fn system_setting_shows_readback_before_and_after_restart_without_a_helper() {
     assert_eq!(setting.writes.get(), 1);
 }
 
-#[cfg(target_os = "macos")]
 #[test]
-fn macos_unavailable_preference_blocks_linking_without_hiding_live_state() {
-    // Use macOS's actual edit policy with simulated snapshots and writes.
+fn snapshot_access_controls_toggles_linking_retries_and_arrivals_independently_of_saved() {
     let mut unavailable = device("external", Mapping::Normal);
-    unavailable.configured = None;
-    let helper = SessionHelper {
-        live: vec![device("internal", Mapping::Normal), unavailable.clone()],
-        ..Default::default()
-    };
-    let mut p = Presenter::new(Application::new(crate::platform::Native, helper));
-    p.step(Event::Open);
+    unavailable.access = WriteAccess::ReadOnly("shared preference".into());
+    let mut p = session(
+        LinkingCapability::Switchable,
+        vec![device("internal", Mapping::Normal), unavailable.clone()],
+    );
+    assert!(p.panel.rows[1].detail.contains("shared preference"));
     assert_eq!(p.panel.rows[1].checked, Some(false));
     assert!(!p.panel.rows[1].editable());
     assert!(!p.panel.can_link);
@@ -571,10 +583,166 @@ fn macos_unavailable_preference_blocks_linking_without_hiding_live_state() {
     p.step(Event::Refresh);
     p.step(Event::Retry);
     assert!(p.app.authorization_mut().requests.is_empty());
-    p.app.authorization_mut().live[1].configured = Some(true);
+    // Another backend may support live writes without any saved preference.
+    let helper = p.app.authorization_mut();
+    helper.live[1].configured = None;
+    helper.live[1].access = WriteAccess::Writable;
     p.step(Event::Refresh);
     assert_eq!(
         p.app.authorization_mut().requests,
         [(Some("external".into()), false)]
     );
+}
+
+#[test]
+fn direct_batch_survives_a_failed_first_readback_without_reversing_a_new_keyboard() {
+    use crate::platform::Direct;
+    use std::cell::{Cell, RefCell};
+
+    #[derive(Default)]
+    struct Native {
+        live: RefCell<Vec<Keyboard>>,
+        fail_read: Cell<bool>,
+        writes: Cell<usize>,
+    }
+    impl Backend for &Native {
+        fn link_capability(&self) -> LinkingCapability {
+            LinkingCapability::Switchable
+        }
+        fn keyboards(&self) -> io::Result<Vec<Keyboard>> {
+            if self.fail_read.take() {
+                return Err(io::Error::other("cannot list services"));
+            }
+            Ok(self.live.borrow().clone())
+        }
+        fn update(&self, target: Target<'_>, action: Action) -> io::Result<ApplyResult> {
+            assert_eq!((target, action), (Target::All, Action::Set(true)));
+            self.writes.set(self.writes.get() + 1);
+            self.live.borrow_mut()[0].mapping = Mapping::Swapped;
+            self.fail_read.set(true);
+            Ok(ApplyResult::Applied(true))
+        }
+    }
+
+    let backend = Native::default();
+    backend.live.borrow_mut().push(device("a", Mapping::Normal));
+    let mut p = Presenter::new(Application::new(&backend, Direct));
+    p.step(Event::Open);
+    p.step(Event::Link);
+    assert_eq!(p.link.target, Some(false));
+    p.step(Event::ToggleAll);
+    assert_eq!(p.panel.notice, "cannot list services");
+    assert!(p.panel.rows.is_empty());
+    assert_eq!(p.link.target, Some(true));
+    backend
+        .live
+        .borrow_mut()
+        .push(device("new", Mapping::Swapped));
+    p.step(Event::Refresh);
+    assert_eq!(p.panel.group.unwrap().checked, Some(true));
+    assert_eq!(backend.writes.get(), 1);
+}
+
+#[test]
+fn helper_completion_and_snapshot_failure_are_independent() {
+    for denied in [false, true] {
+        let mut p = session(
+            LinkingCapability::Switchable,
+            vec![device("a", Mapping::Normal)],
+        );
+        p.step(Event::Link);
+        p.step(Event::ToggleAll);
+        let helper = p.app.authorization_mut();
+        helper.pending = false;
+        helper.denied = denied;
+        helper.fail_read = !denied;
+        p.step(Event::Refresh);
+        assert_eq!(
+            p.panel.notice,
+            if denied {
+                "cancelled"
+            } else {
+                "reader disconnected"
+            }
+        );
+        assert_eq!(p.link.target, Some(!denied));
+        p.app
+            .authorization_mut()
+            .live
+            .push(device("new", Mapping::Normal));
+        p.step(Event::Refresh);
+        let requests = &p.app.authorization_mut().requests;
+        if denied {
+            assert_eq!(*requests, [(None, true)]);
+        } else {
+            assert_eq!(*requests, [(None, true), (Some("new".into()), true)]);
+        }
+    }
+}
+
+#[test]
+fn delayed_restore_on_reconnect_gets_one_attempt_even_after_denial() {
+    let mut p = session(
+        LinkingCapability::Switchable,
+        vec![device("internal", Mapping::Normal)],
+    );
+    p.step(Event::Link);
+    let mut hhkb = device("hhkb", Mapping::Normal);
+    hhkb.configured = Some(true);
+    p.app.authorization_mut().live.push(hhkb);
+    p.step(Event::Refresh);
+    p.step(Event::Open);
+    assert!(p.app.authorization_mut().requests.is_empty());
+    p.app.authorization_mut().live[1].mapping = Mapping::Swapped;
+    p.step(Event::Refresh);
+    p.app.authorization_mut().denied = true;
+    p.step(Event::Refresh);
+    p.step(Event::Refresh);
+    assert_eq!(
+        p.app.authorization_mut().requests,
+        [(Some("hhkb".into()), false)]
+    );
+    assert_eq!(p.panel.group.unwrap().retry, Some(false));
+}
+
+#[test]
+fn restore_window_expires_and_never_reopens_for_an_existing_attachment() {
+    let now = Instant::now();
+    for target in [true, false] {
+        let mut link = Session::default();
+        link.start(target, &[]);
+        let mut keyboard = device(
+            "a",
+            if target {
+                Mapping::Swapped
+            } else {
+                Mapping::Normal
+            },
+        );
+        keyboard.configured = Some(!target);
+        let mut devices = rows(&[keyboard]);
+        assert_eq!(link.arrival(&devices, now), None);
+        devices[0].checked = Some(!target);
+        let later = now + Duration::from_secs(5);
+        assert_eq!(link.arrival(&devices, later), None);
+        // A new instance may still follow. Once SAVED agrees, subsequent
+        // changes are external, even within the initial observation window.
+        devices[0].instance = "second".into();
+        devices[0].checked = Some(target);
+        assert_eq!(link.arrival(&devices, later), None);
+        devices[0].configured = Some(target);
+        assert_eq!(link.arrival(&devices, later), None);
+        devices[0].configured = Some(!target);
+        devices[0].checked = Some(!target);
+        assert_eq!(link.arrival(&devices, later), None);
+        devices[0].instance = "third".into();
+        devices[0].checked = Some(target);
+        assert_eq!(link.arrival(&devices, later), None);
+        devices[0].checked = Some(!target);
+        assert_eq!(
+            link.arrival(&devices, later + Duration::from_secs(1)),
+            Some(("a", target))
+        );
+        assert_eq!(link.arrival(&devices, later + Duration::from_secs(2)), None);
+    }
 }

@@ -1,19 +1,31 @@
 //! Update the same live and persistent modifier maps as macOS Modifier Keys.
+#[cfg(target_os = "macos")]
 mod hid;
+mod keyboard;
 mod keymap;
+#[cfg(target_os = "macos")]
 mod saved;
 #[cfg(test)]
 mod tests;
 
-use super::{Direct, Platform};
-use crate::app::Application;
-use crate::model::{Action, ApplyResult, Backend, Keyboard, LinkingCapability, Mapping, Target};
+use crate::model::{Action, ApplyResult, Keyboard, Mapping, Target, WriteAccess};
 use keymap::KeyMap;
-use std::fs::File;
 use std::io;
 
+#[cfg(target_os = "macos")]
+use {
+    super::{Direct, Platform},
+    crate::{
+        app::Application,
+        model::{Backend, LinkingCapability},
+    },
+    std::fs::File,
+};
+
+#[cfg(target_os = "macos")]
 pub(crate) struct MacOS;
 
+#[cfg(target_os = "macos")]
 impl Platform for MacOS {
     type System = Self;
     type Auth = Direct;
@@ -21,8 +33,8 @@ impl Platform for MacOS {
 macOS uses System Settings → Keyboard → Keyboard Shortcuts → Modifier Keys.
 Use 'internal' for the built-in keyboard. SAVED shows the macOS preference
 for this user and Mac. LIVE shows the active HID modifier map.
-macOS can share a preference across keyboards of the same model. Capswap
-refuses changes if connected keyboards share a preference.";
+Shared or unavailable preferences are read-only. An unreadable HID modifier
+table shows LIVE unknown and blocks changes.";
 
     fn application() -> Application<Self, Direct> {
         Application::new(Self, Direct)
@@ -37,10 +49,16 @@ enum Layer {
 
 trait Service {
     fn preference_key(&self) -> Option<&str>;
+    // All services use the same preferences domain. Saved reads use its cache,
+    // and successful saved writes already synchronize it.
+    fn sync_preferences(&self) -> io::Result<()>;
     // None is an absent preference. A live map is always present, possibly empty.
     fn read(&self, layer: Layer) -> io::Result<Option<KeyMap>>;
     fn write(&self, layer: Layer, map: Option<&KeyMap>) -> io::Result<()>;
 }
+
+const MISSING_KEY: &str = "macOS Modifier Keys preference key unavailable";
+const SHARED_KEY: &str = "keyboards share a macOS Modifier Keys preference";
 
 struct Device<S> {
     id: String,
@@ -51,14 +69,48 @@ struct Device<S> {
 
 impl<S: Service> Device<S> {
     fn ambiguous(&self, devices: &[Self]) -> bool {
+        devices.iter().filter(|other| self.id == other.id).count() > 1
+    }
+
+    fn shares_preference(&self, devices: &[Self]) -> bool {
         let key = self.service.preference_key();
-        devices
-            .iter()
-            .filter(|other| {
-                self.id == other.id || key.is_some() && key == other.service.preference_key()
-            })
-            .count()
-            > 1
+        key.is_some()
+            && devices
+                .iter()
+                .filter(|other| key == other.service.preference_key())
+                .count()
+                > 1
+    }
+
+    fn saved_state(
+        &self,
+        devices: &[Self],
+        synced: &io::Result<()>,
+    ) -> (Option<bool>, WriteAccess) {
+        if self.service.preference_key().is_none() {
+            return (None, WriteAccess::ReadOnly(MISSING_KEY.into()));
+        }
+        if let Err(e) = synced {
+            return (None, WriteAccess::ReadOnly(e.to_string()));
+        }
+        let configured = match self.service.read(Layer::Saved) {
+            // An absent preference is the system default, unlike a failed read.
+            Ok(map) => map.unwrap_or_default().mapping().swapped(),
+            Err(e) => {
+                return (
+                    None,
+                    WriteAccess::ReadOnly(format!("macOS Modifier Keys: {e}")),
+                );
+            }
+        };
+        let access = if self.shares_preference(devices) {
+            WriteAccess::ReadOnly(SHARED_KEY.into())
+        } else if configured.is_none() {
+            WriteAccess::ReadOnly("custom macOS Modifier Keys preference".into())
+        } else {
+            WriteAccess::Writable
+        };
+        (configured, access)
     }
 
     fn read(&self, layer: Layer) -> io::Result<Option<KeyMap>> {
@@ -68,16 +120,24 @@ impl<S: Service> Device<S> {
     }
 }
 
+fn sync_preferences(devices: &[Device<impl Service>]) -> io::Result<()> {
+    devices
+        .iter()
+        .find(|device| device.service.preference_key().is_some())
+        .map_or(Ok(()), |device| device.service.sync_preferences())
+}
+
 fn matches(id: &str, selector: &str) -> bool {
     id == selector || (selector == "internal" && id.starts_with("builtin:"))
 }
 
 fn describe(devices: &[Device<impl Service>]) -> Vec<Keyboard> {
+    let synced = sync_preferences(devices);
     devices
         .iter()
         .map(|device| {
             let live = device.read(Layer::Live);
-            let saved = device.read(Layer::Saved);
+            let (configured, access) = device.saved_state(devices, &synced);
             Keyboard {
                 id: device.id.clone(),
                 instance: device.instance.clone(),
@@ -87,9 +147,8 @@ fn describe(devices: &[Device<impl Service>]) -> Vec<Keyboard> {
                     Ok(None) => Mapping::Unknown("missing HID service".into()),
                     Err(e) => Mapping::Unknown(e.to_string()),
                 },
-                configured: saved
-                    .ok()
-                    .and_then(|map| map.unwrap_or_default().mapping().swapped()),
+                configured,
+                access,
                 restart_required: false,
                 ambiguous: device.ambiguous(devices),
             }
@@ -97,18 +156,10 @@ fn describe(devices: &[Device<impl Service>]) -> Vec<Keyboard> {
         .collect()
 }
 
+#[cfg(target_os = "macos")]
 impl Backend for MacOS {
     fn link_capability(&self) -> LinkingCapability {
         LinkingCapability::Switchable
-    }
-
-    fn write_block_reason(&self, keyboard: &Keyboard) -> Option<&'static str> {
-        // An absent preference reads as Some(false). None means the preference
-        // cannot be resolved, read or safely updated.
-        keyboard
-            .configured
-            .is_none()
-            .then_some("Modifier Keys preference unavailable or customized")
     }
 
     fn matches(&self, id: &str, selector: &str) -> bool {
@@ -179,6 +230,9 @@ impl<'a, S: Service> Change<'a, S> {
     }
 
     fn rollback(&self) -> io::Result<()> {
+        if self.layer == Layer::Saved {
+            self.device.service.sync_preferences()?;
+        }
         let current = self.device.read(self.layer)?;
         if current == self.before {
             return Ok(());
@@ -203,22 +257,25 @@ fn update<S: Service>(
     for device in selected {
         if device.ambiguous(devices) {
             return Err(io::Error::other(format!(
-                "{}: keyboards share an ID or a macOS Modifier Keys preference",
+                "{}: keyboards share an ID",
                 device.id
             )));
         }
         if device.service.preference_key().is_none() {
-            return Err(io::Error::other(format!(
-                "{}: macOS Modifier Keys preference key unavailable",
-                device.id
-            )));
+            return Err(io::Error::other(format!("{}: {MISSING_KEY}", device.id)));
+        }
+        if device.shares_preference(devices) {
+            return Err(io::Error::other(format!("{}: {SHARED_KEY}", device.id)));
         }
     }
 
-    // Save and live may contain different unrelated assignments. Preflight each
+    // Saved and live maps may contain different unrelated assignments. Preflight each
     // separately and only use the live layer to resolve a toggle.
     let mut changes = Vec::new();
     for layer in [Layer::Live, Layer::Saved] {
+        if layer == Layer::Saved {
+            sync_preferences(selected)?;
+        }
         for device in selected {
             changes.push(Change::prepare(device, layer)?);
         }
@@ -239,6 +296,11 @@ fn update<S: Service>(
             if change.before == change.after {
                 continue;
             }
+            // Refresh immediately before overwriting a preference. The write
+            // itself synchronizes again, so its readback can use the cache.
+            if change.layer == Layer::Saved {
+                change.device.service.sync_preferences()?;
+            }
             change.check(&change.before)?;
             written.push(change);
             change
@@ -251,6 +313,7 @@ fn update<S: Service>(
             change.check(&change.after)?;
         }
         // Catch removals or outside edits while other keyboards were updated.
+        sync_preferences(selected)?;
         for change in &changes {
             change.check(&change.after)?;
         }

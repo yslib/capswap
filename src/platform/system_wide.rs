@@ -1,6 +1,8 @@
 //! Adapt one native setting to the same operations as a physical inventory.
 //! No device discovery, per-attachment preferences or tray session are involved.
-use crate::model::{Action, ApplyResult, Backend, Keyboard, LinkingCapability, Mapping, Target};
+use crate::model::{
+    Action, ApplyResult, Backend, Keyboard, LinkingCapability, Mapping, Target, WriteAccess,
+};
 use std::io;
 
 const ID: &str = "system";
@@ -9,6 +11,7 @@ const ID: &str = "system";
 pub(crate) struct State {
     pub configured: Option<bool>,
     pub mapping: Mapping,
+    pub access: WriteAccess,
     pub restart_required: bool,
 }
 
@@ -36,6 +39,7 @@ impl<S: SystemSetting> Backend for SystemWide<S> {
             name: "All keyboards".into(),
             configured: state.configured,
             mapping: state.mapping,
+            access: state.access,
             restart_required: state.restart_required,
             ambiguous: false,
         }])
@@ -74,6 +78,7 @@ mod tests {
             Ok(State {
                 configured: self.live.borrow().swapped(),
                 mapping: self.live.borrow().clone(),
+                access: WriteAccess::Writable,
                 restart_required: false,
             })
         }

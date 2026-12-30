@@ -12,7 +12,8 @@ mod linux;
 #[cfg(target_os = "linux")]
 pub(crate) use linux::Linux as Native;
 
-#[cfg(target_os = "macos")]
+// Exercise macOS policy and transactions with fake services on every host.
+#[cfg(any(target_os = "macos", test))]
 mod macos;
 #[cfg(target_os = "macos")]
 pub(crate) use macos::MacOS as Native;
@@ -72,7 +73,7 @@ impl Authorization for Direct {
 
 // FNV-1a keeps identifiers compact and stable across Rust releases. It is not
 // authentication. Ambiguity must be checked against all connected devices.
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(any(target_os = "linux", target_os = "macos", test))]
 fn fingerprint(value: &str) -> String {
     let hash = value.bytes().fold(0xcbf29ce484222325_u64, |hash, byte| {
         (hash ^ u64::from(byte)).wrapping_mul(0x100000001b3)
@@ -80,7 +81,7 @@ fn fingerprint(value: &str) -> String {
     format!("{hash:016x}")
 }
 
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(any(target_os = "linux", target_os = "macos", test))]
 fn usable_serial(s: &str) -> bool {
     !matches!(
         s.to_ascii_lowercase().as_str(),

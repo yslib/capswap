@@ -11,7 +11,9 @@ mod watch;
 
 use super::{Entry, Platform};
 use crate::app::Application;
-use crate::model::{Action, ApplyResult, Backend, Keyboard, LinkingCapability, Mapping, Target};
+use crate::model::{
+    Action, ApplyResult, Backend, Keyboard, LinkingCapability, Mapping, Target, WriteAccess,
+};
 use discovery::Keyboard as Physical;
 use prompt::Prompt;
 use std::io;
@@ -69,6 +71,7 @@ fn describe(devices: &[Physical]) -> Vec<Keyboard> {
             name: device.name.clone(),
             configured: rules::configured(device),
             instance: selectors::instance(device),
+            access: WriteAccess::Writable,
             restart_required: false,
             mapping: evdev::inspect(&device.nodes)
                 .unwrap_or_else(|e| Mapping::Unknown(e.to_string())),

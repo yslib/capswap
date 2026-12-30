@@ -13,7 +13,6 @@ pub(crate) enum Response {
 }
 
 pub(crate) enum Snapshot {
-    Applying,
     Verifying,
     Ready {
         devices: Vec<Keyboard>,
@@ -66,10 +65,6 @@ impl<B: Backend, A: Authorization> Application<B, A> {
         self.backend.link_capability()
     }
 
-    pub fn write_block_reason(&self, keyboard: &Keyboard) -> Option<&'static str> {
-        self.backend.write_block_reason(keyboard)
-    }
-
     pub fn warning(&self) -> Option<&'static str> {
         self.backend.warning()
     }
@@ -82,11 +77,13 @@ impl<B: Backend, A: Authorization> Application<B, A> {
         self.authorization.verify()
     }
 
-    /// Never return a cached pre-write snapshot while a change is pending.
+    /// Finish the write separately so that a later read error cannot undo it.
+    pub fn pending(&mut self) -> io::Result<bool> {
+        self.authorization.pending()
+    }
+
+    /// The tray must finish any pending write before requesting a fresh snapshot.
     pub fn snapshot(&mut self) -> io::Result<Snapshot> {
-        if self.authorization.pending()? {
-            return Ok(Snapshot::Applying);
-        }
         let (devices, can_verify) = match self.authorization.verification()? {
             Verification::Waiting => return Ok(Snapshot::Verifying),
             Verification::Local { can_verify } => (self.backend.keyboards()?, can_verify),
@@ -111,7 +108,7 @@ impl<B: Backend, A: Authorization> Application<B, A> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::{Action, Target};
+    use crate::model::{Action, Target, WriteAccess};
     use std::cell::Cell;
 
     #[derive(Default)]
@@ -129,6 +126,7 @@ mod tests {
                     configured: Some(false),
                     mapping: Mapping::Normal,
                     ambiguous: false,
+                    access: WriteAccess::Writable,
                     restart_required: false,
                 })
                 .into())

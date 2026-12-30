@@ -33,6 +33,8 @@ Capswap 只交换物理 Caps Lock 和左 Ctrl，右 Ctrl 保持原样。典型�
 | 两个键中有其他自定义映射 | `custom` | 不显示开关，拒绝覆盖 |
 | 设备消失、权限不足或查询失败 | `unknown` | 显示诊断。可申请只读验证，不用 `SAVED` 补值 |
 
+后端把额外的写入限制放进同一份快照的 `Keyboard.access`。例如，两把键盘的实时值分别为开和关，但系统只提供一个共享偏好键。后端返回 `WriteAccess::ReadOnly(reason)`，CLI 在最后一列注明原因，托盘显示禁用的开关和实测位置。其他后端即使没有保存层，也可以返回 `Writable`。真正执行时仍须重新枚举、选择和预检。
+
 `ambiguous` 和 `restart_required` 是独立标志。前者禁用有歧义的选择，后者保持实测位置并禁用开关，另行显示重启后的目标。只有后端能判定是否需要重启。Linux 当前始终返回立即生效。
 
 ## 模块与调用路径
@@ -64,7 +66,7 @@ Capswap 只交换物理 Caps Lock 和左 Ctrl，右 Ctrl 保持原样。典型�
 
 逐设备后端持锁重新枚举，再用 `Target::select` 选择目标。`Action::resolve` 只为 `switch` 读取实时值并取反。托盘根据已展示的值发送显式 `Action::Set`，避免授权等待期间再次取反。显式设置仍需后端预检。Linux 批量操作只影响执行时在线的键盘，不会改变另一个进程的联动目标。
 
-CLI 查询以制表符分隔，列顺序为 `ID`、`SAVED`、`LIVE`、`KEYBOARD`。查询成功仍可能包含未知状态，调用方需要检查 `LIVE`。错误和诊断写到 stderr。委托执行时由 helper 输出一次结果，父进程不重复打印。
+CLI 查询以制表符分隔，列顺序为 `ID`、`SAVED`、`LIVE`、`KEYBOARD`。查询成功仍可能包含未知状态，调用方需要检查 `LIVE`。读取 LIVE 失败的诊断写到 stderr。委托执行时由 helper 输出一次结果，父进程不重复打印。
 
 ## 联动交互
 
@@ -76,13 +78,15 @@ CLI 查询以制表符分隔，列顺序为 `ID`、`SAVED`、`LIVE`、`KEYBOARD`
 | 独立，读数有开有关 | 选择 Linked | 提供 All on、All off、Cancel。选择期间行内容变化则取消本次选择 |
 | 独立，存在不可编辑的键盘 | 选择联动 | 禁用入口，先解决读回、映射或身份问题 |
 | 没有键盘 | 选择 Linked 并指定目标 | 只记住目标，等待设备，不发送空批次 |
-| 选定统一值或切换联动开关 | 提交批次 | 暂存 `pending`。请求成功并取得下一份可用快照后采用新目标。失败时放弃待确认值 |
+| 选定统一值或切换联动开关 | 提交批次 | 本地写入成功后立即采用新目标。委托时暂存目标和提交时的连接实例，助手成功退出后采用，取消或失败则保留旧目标 |
 | 联动，出现新连接 | 新实例首次可编辑 | 读数与目标不同时尝试一次单设备设置。每次刷新最多发出一次写入 |
 | 联动，现有设备被外部修改或写入失败 | 下一次读取 | 展开差异，保留真实读数。当所有设备都可编辑时提供 Reapply to all |
 | 联动 | 返回 Independent | 清空联动会话，保留各设备的当前映射和规则 |
 | 任一模式 | 关闭面板或退出托盘 | 关闭面板仍刷新。Quit 结束会话，已生效的映射和规则保留 |
 
-共享开关只有在非空集合内每一行都读到同一值时才显示。即使这个值与联动目标相反，开关也以读数为准。设备不同步时可检查每一行的状态。新连接按 `(id, instance)` 识别，写入前先标记已处理，避免失败后每秒弹窗。未验证的连接等到可编辑再判断。
+共享开关只有在非空集合内每一行都读到同一值时才显示。即使这个值与联动目标相反，开关也以读数为准。设备不同步时可检查每一行的状态。新连接按 `(id, instance)` 识别，写入前先标记已处理，避免失败后每秒弹窗。未验证的连接等到可编辑再判断。批次成功后，即使下一次枚举失败，已确认的目标也会保留。等待写入或无法读取时，界面不显示旧开关。
+
+新连接第一次可编辑时，若 LIVE 已符合目标而 SAVED 恰好相反，托盘会多观察 3 秒。只有在此期间读到 LIVE 变成原先的 SAVED 且 SAVED 未变时，才自动请求一次修正。偏好改变、超时或已经尝试写入后，后续差异留给用户手动处理。
 
 ### 一次完整操作
 
@@ -93,15 +97,15 @@ CLI 查询以制表符分隔，列顺序为 `ID`、`SAVED`、`LIVE`、`KEYBOARD`
 
 ## macOS 后端
 
-[hid.rs](../src/platform/macos/hid.rs) 用 IOKit 枚举主用途为键盘的服务（Usage Page 1、Usage 6），跳过已标记的虚拟设备和复合键盘的多媒体接口。内置键盘用型号，外接键盘用型号和位置，缺少位置时尝试序列号摘要。注册表 ID 用于识别重连，也用于没有稳定标识的 `session:` 选择器。CLI 的设备 ID 只用于定位当前连接。
+[hid.rs](../src/platform/macos/hid.rs) 用 IOKit 枚举主用途为键盘的服务（Usage Page 1、Usage 6），跳过已标记的虚拟设备和复合键盘的多媒体接口。内置键盘用型号，外接键盘用型号和位置，缺少位置时尝试序列号摘要。注册表 ID 用于识别重连，也用于没有稳定标识的 `session:` 选择器。内置键盘缺少型号时用 `builtin:session:<registry>`，仍可通过 `internal` 匹配。CLI 的设备 ID 只用于定位当前连接。
 
-**系统负责保存。** [saved.rs](../src/platform/macos/saved.rs) 调用系统设置使用的 MachineSettings 私有接口 `createKeyForKeyboard`，取得 `com.apple.keyboard.modifiermapping` 下的键盘偏好键。通过 [CFPreferences](https://developer.apple.com/documentation/corefoundation/cfpreferencessetvalue%28_%3A_%3A_%3A_%3A_%3A%29) 读写当前用户、当前主机的全局偏好。系统可能给不同端口上的同型号键盘分配同一个偏好键。两个在线设备的 ID 或偏好键冲突时拒绝写入。无法取得原生偏好键时，`SAVED` 显示 `unknown`，不推测键名。macOS 负责在登录和重连时恢复键位。Capswap 不写自有配置文件，不注册登录项。只有当前托盘会话启用联动时，Capswap 才会在重连后按联动目标调整键位。
+**系统负责保存。** [saved.rs](../src/platform/macos/saved.rs) 调用系统设置使用的 MachineSettings 私有接口 `createKeyForKeyboard`，取得 `com.apple.keyboard.modifiermapping` 下的键盘偏好键。通过 [CFPreferences](https://developer.apple.com/documentation/corefoundation/cfpreferencessetvalue%28_%3A_%3A_%3A_%3A_%3A%29) 读写当前用户、当前主机的全局偏好。系统可能给不同端口上的同型号键盘分配同一个偏好键。设备 ID 重复时标记选择歧义。ID 各自唯一但共享偏好键时，两把键盘均为只读，各自的 LIVE 仍然可见。无法取得原生偏好键时，`SAVED` 显示 `unknown`，不推测键名。macOS 负责在登录和重连时恢复键位。Capswap 不写自有配置文件，不注册登录项。只有当前托盘会话启用联动时，Capswap 才会在重连后按联动目标调整键位。
 
-尚未设置过修饰键时，`SAVED` 为 `off`，可以直接操作。如果系统偏好无法读取，或其中已有这两个键的自定义映射，托盘仍显示能读到的实时值，但禁用该键盘的开关和涉及它的批量操作。联动期间新接入的键盘会等到可编辑时才判断是否跟随。
+枚举时对整个偏好域同步一次，成功后各键盘从同一份缓存读取。已找到偏好键且尚未保存过修饰键时，`SAVED` 为 `off`。如果系统偏好无法读取，或其中已有这两个键的自定义映射，托盘仍显示能读到的实时值，但禁用该键盘的开关和涉及它的批量操作。联动期间新接入的键盘会等到可编辑时才判断是否跟随。
 
-**实时映射。** 通过 `IOHIDServiceClient` 读写每个键盘服务的 `HIDKeyboardModifierMappingPairs`。Caps Lock 和左 Ctrl 的 HID 值分别为 `0x700000039` 和 `0x7000000e0`。保留右 Ctrl 等其他源键的原始字典。Apple 的 [HID 过滤器](https://github.com/apple-oss-distributions/IOHIDFamily/blob/main/IOHIDEventSystemPlugIns/IOHIDKeyboardFilter.mm#L1566-L1576) 在修饰键映射之后应用 `UserKeyMapping`。若该属性另行改动了这两个源键中的任何一个，报告冲突并拒绝叠加交换。
+**实时映射。** 通过 `IOHIDServiceClient` 读写每个键盘服务的 `HIDKeyboardModifierMappingPairs`。有效的空数组表示默认映射。如果主属性返回 `NULL`，无法确认实时值，报告 `unknown` 并阻止写入。清空后的验证也遵守这一规则。可选属性 `UserKeyMapping` 允许缺失。Caps Lock 和左 Ctrl 的 HID 值分别为 `0x700000039` 和 `0x7000000e0`。保留右 Ctrl 等其他源键的原始字典。Apple 的 [HID 过滤器](https://github.com/apple-oss-distributions/IOHIDFamily/blob/777ccd9698845aadf711e32d843c8c9b777431d9/IOHIDEventSystemPlugIns/IOHIDKeyboardFilter.mm#L1708-L1716) 在修饰键映射之后应用 `UserKeyMapping`。若该属性另行改动了这两个源键中的任何一个，报告冲突并拒绝叠加交换。
 
-[写入流程](../src/platform/macos/mod.rs) 对当前可执行文件加咨询锁，串行化同一安装的写操作。重新枚举并预检所有目标的实时映射和系统偏好，分别保留两者的无关条目。先写入并核实实时值，再同步并读回系统偏好。关闭交换后若不再有其他条目，就删除该键盘的系统偏好键。失败时反向尝试恢复两层原值，跳过其他程序已改动的映射。IOKit 和 CFPreferences 之间没有原子提交保证。
+[写入流程](../src/platform/macos/mod.rs) 对当前可执行文件加咨询锁，串行化同一安装的写操作。重新枚举并预检所有目标的实时映射和系统偏好，分别保留两者的无关条目。先写入并核实实时值。覆盖或回滚每份系统偏好前重新同步并检查当前值，写入时同步，最后统一同步并复查所有目标。关闭交换后若不再有其他条目，就删除该键盘的系统偏好键。失败时反向尝试恢复两层原值，跳过其他程序已改动的映射。IOKit 和 CFPreferences 之间没有原子提交保证。
 
 ## Linux 后端
 
@@ -172,7 +176,7 @@ CLI 查询以制表符分隔，列顺序为 `ID`、`SAVED`、`LIVE`、`KEYBOARD`
 
 [软件包策略](../packaging/linux/io.github.yslib.capswap.policy) 绑定固定程序路径和第一个参数 `__manage`。[本地规则模板](../src/platform/linux/access/49-capswap.rules.in) 将授权限定为指定用户在本地活动会话中以 root 运行已安装程序的受限入口。免密授权覆盖该账户在这个会话中运行的所有进程。`/etc/capswap/access` 只记录 UID 和已安装程序路径，供前端决定何时请求委托。它不存键位，也不授予权限。
 
-托盘写入与状态读取分开。写入使用短生命周期 helper，`Snapshot::Applying` 期间隐藏开关。[watch.rs](../src/platform/linux/watch.rs) 的高权限只读进程只向管道输出快照，不接受命令。每轮查询前记录 `CLOCK_BOOTTIME`，查询后等待 750 ms。前端只保留最新快照，要求采样开始时间晚于写入结束后的失效点，且距当前不足 2 秒。等待时显示 `Verifying`，避免延迟到达的快照覆盖当前状态。
+托盘写入与状态读取分开。写入使用短生命周期 helper，`Application::pending` 返回等待状态时隐藏开关，助手成功后再读取快照。[watch.rs](../src/platform/linux/watch.rs) 的高权限只读进程只向管道输出快照，不接受命令。每轮查询前记录 `CLOCK_BOOTTIME`，查询后等待 750 ms。前端只保留最新快照，要求采样开始时间晚于写入结束后的失效点，且距当前不足 2 秒。等待时显示 `Verifying`，避免延迟到达的快照覆盖当前状态。
 
 关闭面板后托盘仍每秒刷新。托盘持有 Presenter 和联动会话，只保留面板的弱引用。Wayland 隐藏窗口时会销毁原生窗口，重新打开时创建新面板以保持尺寸限制。即使快照没变化也要渲染一次。失败的写入不会自动重试，但不同的新连接可能各自触发一次授权。修改授权或升级软件包后需重启托盘，结束已获授权的读取进程。Linux 的 [tray.rs](../src/platform/linux/tray.rs) 通过会话总线等待 StatusNotifierWatcher 出现，具体注册与窗口由 Slint 管理。
 
@@ -221,7 +225,7 @@ Windows 目前仍使用 [unsupported.rs](../src/platform/unsupported.rs)，不�
 | 提权与读取 | [access.rs](../src/platform/linux/access.rs)、[watch.rs](../src/platform/linux/watch.rs) | 无授权、取消、管道断开、写入前的快照延迟到达、安装版本不同 |
 | 软件包 | [Linux 暂存测试](../xtask/src/linux.rs)、[验收清单](testing.md) | 只含一个可执行文件，包内无本地授权或 udev 规则，升级保留已有设置 |
 
-在仓库根目录执行 `cargo xtask check`，覆盖格式、Clippy 和工作区测试。Linux 选择器测试在可用时调用 `udevadm verify`。只检查规则语法不能证明设备会匹配或驱动接受写入。调试时可先运行以下命令，不会安装应用或修改键位。
+在仓库根目录执行 `cargo xtask check`，覆盖格式、Clippy 和工作区测试。各平台都会运行模拟 macOS 事务和 HID 判定测试，原生字典测试仅在 Mac 上运行。Linux 选择器测试在可用时调用 `udevadm verify`。只检查规则语法不能证明设备会匹配或驱动接受写入。调试时可先运行以下命令，不会安装应用或修改键位。
 
 ```sh
 cargo xtask check

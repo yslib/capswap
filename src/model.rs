@@ -35,6 +35,16 @@ impl Mapping {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[allow(
+    dead_code,
+    reason = "available access modes depend on the native backend"
+)]
+pub(crate) enum WriteAccess {
+    Writable,
+    ReadOnly(String),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Keyboard {
     pub id: String,
     /// Identifies this attachment, even if its preference ID is reused.
@@ -43,6 +53,9 @@ pub(crate) struct Keyboard {
     /// An optional system setting. Never infer a live value from this field.
     pub configured: Option<bool>,
     pub mapping: Mapping,
+    /// Additional native restrictions, independent of the observed mapping.
+    /// A writable snapshot never replaces preflight inside the transaction.
+    pub access: WriteAccess,
     pub ambiguous: bool,
     /// Only the backend knows whether a saved change is awaiting a reboot.
     /// A generic disagreement between saved and live values is insufficient.
@@ -167,12 +180,6 @@ pub(crate) trait Backend {
     /// Also used by CLI help. This must not require access to the keyboard.
     fn link_capability(&self) -> LinkingCapability {
         LinkingCapability::IndependentOnly
-    }
-
-    /// A known live mapping may still be unsafe to edit. A missing saved
-    /// value alone does not imply that on every platform.
-    fn write_block_reason(&self, _keyboard: &Keyboard) -> Option<&'static str> {
-        None
     }
 
     /// Platform-specific aliases are in addition to exact device IDs.

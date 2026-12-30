@@ -1,54 +1,89 @@
-//! Linking is a tray-session constraint. Device preferences and pre-link
-//! values never enter this state. Only newly observed instances follow it.
+//! Linking is a tray-session constraint. Only newly observed instances follow it.
 use super::Row;
+use std::time::{Duration, Instant};
+
+// Allow a few one-second polls for the OS to restore a newly attached keyboard.
+// After that, treat changes as external edits even if the saved value differs.
+const RESTORE_WINDOW: Duration = Duration::from_secs(3);
 
 #[derive(Default)]
 pub(super) struct Session {
     pub choosing: bool,
     pub expanded: bool,
     pub target: Option<bool>,
-    /// Commit a requested target only after the helper has exited successfully.
-    pub pending: Option<bool>,
-    seen: Vec<(String, String)>,
+    pending: Option<(bool, Vec<Attachment>)>,
+    seen: Vec<Attachment>,
 }
 
-fn identity(row: &Row) -> (String, String) {
-    (row.id.clone(), row.instance.clone())
+struct Attachment {
+    id: String,
+    instance: String,
+    restore_until: Option<Instant>,
+}
+
+impl Attachment {
+    fn new(row: &Row) -> Self {
+        Self {
+            id: row.id.clone(),
+            instance: row.instance.clone(),
+            restore_until: None,
+        }
+    }
+
+    fn matches(&self, row: &Row) -> bool {
+        self.id == row.id && self.instance == row.instance
+    }
 }
 
 impl Session {
     pub fn start(&mut self, target: bool, rows: &[Row]) {
         self.choosing = false;
         self.target = Some(target);
-        self.seen = rows.iter().map(identity).collect();
+        self.seen = rows.iter().map(Attachment::new).collect();
     }
 
     pub fn submitted(&mut self, target: bool, rows: &[Row]) {
-        // A stale first readback from an existing keyboard is not a hotplug.
-        self.pending = Some(target);
-        self.seen = rows.iter().map(identity).collect();
+        // Record the attachments at submission. Devices arriving while the
+        // helper runs must still be eligible once the batch finishes.
+        self.pending = Some((target, rows.iter().map(Attachment::new).collect()));
     }
 
-    /// A poll can contain several arrivals. Dispatch at most one write per
-    /// poll and consume it before launching the helper, even if it fails.
-    pub fn arrival<'a>(&mut self, rows: &'a [Row]) -> Option<(&'a str, bool)> {
+    pub fn finish_pending(&mut self, success: bool) {
+        if let Some((target, seen)) = self.pending.take()
+            && success
+        {
+            self.target = Some(target);
+            self.seen = seen;
+        }
+    }
+
+    /// Dispatch at most one write per poll. Mark it consumed before attempting
+    /// it, so failures and stale readbacks never start a retry loop.
+    pub fn arrival<'a>(&mut self, rows: &'a [Row], now: Instant) -> Option<(&'a str, bool)> {
         let target = self.target?;
-        self.seen.retain(|(id, instance)| {
-            rows.iter()
-                .any(|row| row.id == *id && row.instance == *instance)
-        });
-        for row in rows {
-            if !row.editable()
-                || self
-                    .seen
-                    .iter()
-                    .any(|(id, instance)| row.id == *id && row.instance == *instance)
-            {
-                continue;
-            }
-            self.seen.push(identity(row));
-            if row.checked != Some(target) {
-                return Some((&row.id, target));
+        self.seen.retain(|a| rows.iter().any(|row| a.matches(row)));
+        for row in rows.iter().filter(|row| row.editable()) {
+            if let Some(attachment) = self.seen.iter_mut().find(|a| a.matches(row)) {
+                let Some(until) = attachment.restore_until else {
+                    continue;
+                };
+                if now >= until || row.configured != Some(!target) {
+                    attachment.restore_until = None;
+                    continue;
+                }
+                if row.checked != Some(target) {
+                    attachment.restore_until = None;
+                    return Some((&row.id, target));
+                }
+            } else {
+                let mut attachment = Attachment::new(row);
+                if row.checked == Some(target) && row.configured == Some(!target) {
+                    attachment.restore_until = Some(now + RESTORE_WINDOW);
+                }
+                self.seen.push(attachment);
+                if row.checked != Some(target) {
+                    return Some((&row.id, target));
+                }
             }
         }
         None
