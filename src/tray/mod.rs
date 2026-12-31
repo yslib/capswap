@@ -35,6 +35,8 @@ struct Panel {
     rows: Vec<Row>,
     notice: String,
     offer_verification: bool,
+    /// Explicit target for a saved-only setting. Never render it as a live switch.
+    save_for_restart: Option<bool>,
     switchable: bool,
     can_link: bool,
     choosing: bool,
@@ -51,6 +53,7 @@ enum Event {
     Cancel,
     Choose(bool),
     ToggleAll,
+    SaveForRestart,
     Retry,
     Details,
 }
@@ -80,7 +83,18 @@ fn rows(devices: &[Keyboard]) -> Vec<Row> {
                 _ if keyboard.ambiguous => notes.push("ambiguous ID"),
                 Mapping::Custom => notes.push("custom mapping"),
                 Mapping::Mixed => notes.push("mixed"),
-                Mapping::Unknown(reason) => notes.push(reason),
+                Mapping::Unknown(reason) => {
+                    if keyboard.access == WriteAccess::OnRestart
+                        && let Some(on) = keyboard.configured
+                    {
+                        notes.push(if on {
+                            "Saved on for next restart"
+                        } else {
+                            "Saved off for next restart"
+                        });
+                    }
+                    notes.push(reason);
+                }
                 _ if !keyboard.restart_required
                     && keyboard.configured.is_some()
                     && checked != keyboard.configured =>
@@ -140,6 +154,18 @@ impl<B: Backend, A: Authorization> Presenter<B, A> {
         };
         let rows = rows(&devices);
         let capability = self.app.link_capability();
+        let save_for_restart = match devices.as_slice() {
+            [device]
+                if capability == LinkingCapability::LinkedOnly
+                    && device.access == WriteAccess::OnRestart
+                    && matches!(device.mapping, Mapping::Unknown(_))
+                    && !device.ambiguous
+                    && !device.restart_required =>
+            {
+                device.configured.map(|on| !on)
+            }
+            _ => None,
+        };
         let switchable = capability == LinkingCapability::Switchable;
         let can_link = switchable && rows.iter().all(Row::editable);
         if !can_link || rows != self.panel.rows {
@@ -164,6 +190,7 @@ impl<B: Backend, A: Authorization> Presenter<B, A> {
             rows,
             notice: notice.to_owned(),
             offer_verification,
+            save_for_restart,
             switchable,
             can_link,
             choosing: self.link.choosing,
@@ -206,6 +233,11 @@ impl<B: Backend, A: Authorization> Presenter<B, A> {
             }
             Event::Cancel => self.link.choosing = false,
             Event::Choose(target) if panel.choosing => self.set_all(target)?,
+            Event::SaveForRestart => {
+                if let Some(target) = panel.save_for_restart {
+                    self.set_all(target)?;
+                }
+            }
             Event::Details if panel.group.is_some() => self.link.expanded = !self.link.expanded,
             Event::Retry => {
                 if let Some(target) = panel.group.as_ref().and_then(|g| g.retry) {

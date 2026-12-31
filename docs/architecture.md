@@ -22,7 +22,7 @@ Both frontends submit a typed `Operation`. A CLI command waits for a response. A
 
 `Operation::Update(Action, Target)` carries the user's selection through authorization. An omitted ID means `Target::Only`, an explicit ID means `Target::Id`, and only `--all` or a group action produces `Target::All`. The Linux helper retains the same argument format. Each batch uses one authorization.
 
-Inside the write transaction, `Target::select` borrows the whole nonempty inventory or a single matching entry. Missing and ambiguous selections fail. `Action::resolve` inverts a unanimous, known live state for `switch`. Explicit sets skip this toggle read. The backend still checks for conflicting assignments and verifies native writes.
+For per-device updates, `Target::select` borrows the whole nonempty inventory or a single matching entry inside the write transaction. Missing and ambiguous selections fail. `Action::resolve` inverts a unanimous, known live state for `switch`. A next-boot backend resolves `switch` against the stored setting instead. Explicit sets skip this toggle read. The backend still checks for conflicting assignments and verifies native writes.
 
 A platform can consume a private command or return a validated `Entry::Restricted` for local execution. The latter can only carry a list or update operation. It bypasses delegation and cannot reach public command parsing, account administration or a tray launch. Linux owns the `internal` alias, udev rule generation, polkit helper and local grant commands.
 
@@ -36,13 +36,21 @@ While linked, a new verified attachment that disagrees with the target gets one 
 
 ## Adding a platform
 
-Select the native implementation in [platform/mod.rs](../src/platform/mod.rs). Keep construction and `link_capability` free of device and desktop access so help works without either. Windows still uses the [unsupported placeholder](../src/platform/unsupported.rs).
+Select the native implementation in [platform/mod.rs](../src/platform/mod.rs). Keep construction and `link_capability` free of device and desktop access so help works without either.
 
-- **One native setting.** Implement [`SystemSetting`](../src/platform/system_wide.rs) and use `SystemWide<S>` as the backend. `read` reports the saved value, live mapping, write access and pending restart. In `update`, acquire native write access, call `resolve(live)?` once under that protection, preserve unrelated settings and return the actual result. The adapter exposes a single `system` ID. Omitted ID, that ID and `--all` reach the same transaction. An unrelated ID never opens a transaction.
+- **One native setting.** Implement [`SystemSetting`](../src/platform/system_wide.rs) and use `SystemWide<S>` as the backend. `read` reports the saved value, live mapping, write access and pending restart. In `update`, acquire native write access, call `resolve` once with the setting being edited, preserve unrelated settings and return the actual result. The adapter exposes a single `system` ID. Omitted ID, that ID and `--all` reach the same transaction. An unrelated ID never opens a transaction.
 - **Per-device settings.** Implement `Backend` directly. Re-enumerate under the write lock and use `Target::select` and `Action::resolve` there. Choose `Switchable` only if a batch can be applied as one request.
 - **Authorization.** Choose `Direct` for fast, local calls. Supply `Authorization` for elevation or background work, including `pending` for asynchronous writes. Return `Verification::Local { can_verify: true }` only if `verify` can start a separate reader. The button appears only for unknown local readings.
 
-Return `ApplyResult::RestartRequired` for a deferred change. Subsequent snapshots must set `restart_required` while that change is pending. Keep the saved target and observed mapping separate. The CLI reports both values, and the tray disables the switch while showing the observed position and the target after restart. A mismatch alone does not establish a pending restart. Linux verifies changes immediately and never sets this flag.
+Return `ApplyResult::RestartRequired` for a deferred change. Set `restart_required` only when the backend can confirm that a restart is pending. The tray then disables the switch while showing the observed position and the target after restart. A mismatch alone does not establish a pending restart.
+
+## Windows Scancode Map
+
+The [Windows backend](../src/platform/windows/native.rs) exposes one machine-wide setting through `SystemWide`. The registry describes the next boot. It cannot establish the active mapping or a pending restart. LIVE stays `unknown`. For a known SAVED value, `WriteAccess::OnRestart` allows the tray to offer an explicit action for the next restart without a live switch. A request that already matches SAVED returns `AlreadySaved`.
+
+The [map parser](../src/platform/windows/scancode.rs) follows the [Windows scan code mapper format](https://learn.microsoft.com/en-us/previous-versions/windows/hardware/hid/keyboard-and-mouse-class-drivers#scan-code-mapper-for-keyboards). It treats an absent value as off and rejects malformed maps and duplicate sources. A partial swap or a custom assignment of Caps Lock (`003A`) or Left Ctrl (`001D`) makes the setting read-only. Edits preserve all other source entries, including Right Ctrl (`E01D`), in their original order.
+
+Reads run locally. When a change needs elevation, [the launcher](../src/platform/windows/elevate.rs) asks UAC to run the same executable with a fixed update command. The writer reports its result through a private exit code. The caller checks it against a fresh read of SAVED. The CLI waits synchronously and the tray waits on a worker thread. The writer re-reads `Scancode Map` under `HKLM\SYSTEM\CurrentControlSet\Control\Keyboard Layout` in a [registry transaction](../src/platform/windows/registry.rs), resolves the action, edits the binary value and verifies it before committing. Removing the last mapping deletes only that value. Transaction failures never fall back to an unprotected write.
 
 ## macOS HID services
 

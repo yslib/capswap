@@ -746,3 +746,53 @@ fn restore_window_expires_and_never_reopens_for_an_existing_attachment() {
         assert_eq!(link.arrival(&devices, later + Duration::from_secs(2)), None);
     }
 }
+
+#[test]
+fn saved_only_setting_offers_an_explicit_change_without_a_live_switch() {
+    let mut setting = device("system", Mapping::Unknown("no live read".into()));
+    setting.configured = Some(false);
+    setting.access = WriteAccess::OnRestart;
+    let mut p = session(LinkingCapability::LinkedOnly, vec![setting]);
+    let group = p.panel.group.as_ref().unwrap();
+    assert_eq!(group.checked, None);
+    assert!(group.detail.contains("Saved off"));
+    assert_eq!(p.panel.save_for_restart, Some(true));
+    p.step(Event::ToggleAll);
+    assert!(p.app.authorization_mut().requests.is_empty());
+    p.step(Event::SaveForRestart);
+    assert_eq!(p.panel.save_for_restart, None);
+    p.step(Event::SaveForRestart);
+    assert_eq!(p.app.authorization_mut().requests, [(None, true)]);
+    p.app.authorization_mut().denied = true;
+    p.step(Event::Refresh);
+    assert_eq!(p.panel.notice, "cancelled");
+    p.step(Event::Refresh);
+    assert_eq!(p.panel.save_for_restart, Some(true));
+    p.step(Event::SaveForRestart);
+    let helper = p.app.authorization_mut();
+    helper.pending = false;
+    helper.live[0].configured = Some(true);
+    p.step(Event::Refresh);
+    assert_eq!(p.panel.save_for_restart, Some(false));
+    assert_eq!(p.panel.group.as_ref().unwrap().checked, None);
+    assert_eq!(p.link.target, None);
+}
+
+#[test]
+fn unknown_live_state_alone_does_not_authorize_a_saved_change() {
+    let mut setting = device("system", Mapping::Unknown("no live read".into()));
+    for access in [
+        WriteAccess::Writable,
+        WriteAccess::ReadOnly("custom".into()),
+        WriteAccess::OnRestart,
+    ] {
+        if access == WriteAccess::OnRestart {
+            setting.configured = None;
+        }
+        setting.access = access;
+        let mut p = session(LinkingCapability::LinkedOnly, vec![setting.clone()]);
+        assert_eq!(p.panel.save_for_restart, None);
+        p.step(Event::SaveForRestart);
+        assert!(p.app.authorization_mut().requests.is_empty());
+    }
+}

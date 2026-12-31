@@ -41,6 +41,8 @@ impl Mapping {
 )]
 pub(crate) enum WriteAccess {
     Writable,
+    /// The backend edits a next-boot setting without observing a live map.
+    OnRestart,
     ReadOnly(String),
 }
 
@@ -68,6 +70,8 @@ pub(crate) enum ApplyResult {
     Applied(bool),
     #[allow(dead_code, reason = "reserved for platforms with deferred activation")]
     RestartRequired(bool),
+    #[allow(dead_code, reason = "only used by deferred settings")]
+    AlreadySaved(bool),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -201,6 +205,9 @@ pub(crate) enum Mode {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum Dispatch {
     Local,
+    /// A helper completed without inheriting the caller's output stream.
+    #[allow(dead_code, reason = "only used by helpers with separate output")]
+    Updated(ApplyResult),
     #[allow(dead_code, reason = "only platforms with an external helper delegate")]
     Delegated,
 }

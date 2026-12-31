@@ -36,6 +36,7 @@ impl<B: Backend, A: Authorization> Application<B, A> {
     pub fn execute(&mut self, op: Operation<'_>, mode: Mode) -> io::Result<Response> {
         match self.authorization.delegate(op, mode)? {
             Dispatch::Delegated => Ok(Response::Delegated),
+            Dispatch::Updated(result) => Ok(Response::Updated(result)),
             Dispatch::Local => self.local(op),
         }
     }
@@ -157,6 +158,13 @@ mod tests {
         assert!(matches!(
             app.execute(op, Mode::Blocking),
             Ok(Response::Delegated)
+        ));
+        assert_eq!(app.backend.writes.get(), 0);
+
+        app.authorization = Gate(Some(Dispatch::Updated(ApplyResult::RestartRequired(false))));
+        assert!(matches!(
+            app.execute(op, Mode::Blocking),
+            Ok(Response::Updated(ApplyResult::RestartRequired(false)))
         ));
         assert_eq!(app.backend.writes.get(), 0);
 
