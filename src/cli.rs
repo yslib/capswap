@@ -67,7 +67,9 @@ fn state(on: bool) -> &'static str {
 }
 
 fn print_row(out: &mut impl Write, keyboard: &Keyboard) -> io::Result<()> {
-    if let Mapping::Unknown(reason) = &keyboard.mapping {
+    if let Mapping::Unknown(reason) = &keyboard.mapping
+        && keyboard.access != WriteAccess::OnRestart
+    {
         eprintln!("capswap: {} · {reason}", keyboard.id);
     }
     write!(
@@ -90,6 +92,8 @@ fn print_row(out: &mut impl Write, keyboard: &Keyboard) -> io::Result<()> {
     }
     if keyboard.restart_required {
         write!(out, " (restart required)")?;
+    } else if keyboard.access == WriteAccess::OnRestart {
+        write!(out, " (saved setting applies after restart)")?;
     }
     writeln!(out)
 }
@@ -105,6 +109,9 @@ pub(crate) fn print(response: Response, out: &mut impl Write) -> io::Result<()> 
             Ok(())
         }
         Response::Updated(ApplyResult::Applied(on)) => writeln!(out, "{}", state(on)),
+        Response::Updated(ApplyResult::AlreadySaved(on)) => {
+            writeln!(out, "{} (already saved)", state(on))
+        }
         Response::Updated(ApplyResult::RestartRequired(on)) => {
             writeln!(out, "{} (restart required)", state(on))
         }
@@ -181,6 +188,26 @@ mod tests {
     }
 
     #[test]
+    fn next_boot_settings_show_only_the_saved_value() {
+        let device = Keyboard {
+            id: "system".into(),
+            instance: "system".into(),
+            name: "All keyboards".into(),
+            mapping: Mapping::Unknown("no live read".into()),
+            configured: Some(false),
+            ambiguous: false,
+            access: WriteAccess::OnRestart,
+            restart_required: false,
+        };
+        let mut out = Vec::new();
+        print_row(&mut out, &device).unwrap();
+        assert_eq!(
+            out,
+            b"system\toff\tunknown\tAll keyboards (saved setting applies after restart)\n"
+        );
+    }
+
+    #[test]
     fn read_only_reason_preserves_live_and_the_four_column_format() {
         let mut keyboard = Keyboard {
             id: "hid:1".into(),
@@ -215,6 +242,7 @@ mod tests {
             &mut out,
         )
         .unwrap();
-        assert_eq!(out, b"off\non (restart required)\n");
+        print(Response::Updated(ApplyResult::AlreadySaved(true)), &mut out).unwrap();
+        assert_eq!(out, b"off\non (restart required)\non (already saved)\n");
     }
 }

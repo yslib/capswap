@@ -1,5 +1,24 @@
 # Acceptance checks
 
+## Windows
+
+Run `cargo test --locked platform::windows` on any host for the [binary map tests](../src/platform/windows/scancode.rs) and [simulated edits](../src/platform/windows/tests.rs). These tests leave the machine registry untouched. For a native trial, use an ordinary PowerShell session from the repository root.
+
+```powershell
+cargo build --release --locked
+$exe = '.\target\release\capswap.exe'
+& $exe list
+& $exe status system
+reg.exe query 'HKLM\SYSTEM\CurrentControlSet\Control\Keyboard Layout' /v 'Scancode Map'
+```
+
+Expect a single `system` row with LIVE `unknown`. Record SAVED and the registry output, including an absent value (SAVED off). Stop if the map is unreadable or custom. Run the following trial only where a change for **all keyboards and users** is appropriate.
+
+1. Run `& $exe tray`. Check the saved setting and the action for the next restart. There should be no live switch or mode selector. Cancel a UAC prompt and verify that the original setting remains. Quit the tray.
+2. Run `& $exe switch` and approve the prompt. Expect one result indicating a restart is required. Check `& $exe status` and repeat the registry query. SAVED should have flipped once and unrelated entries should be intact. Repeat the new value explicitly with `& $exe on` or `& $exe off`. Expect `already saved` without a prompt.
+3. Choose **Restart** in Windows. Before starting Capswap, test both keys and Right Ctrl on each keyboard. With the swap on, Caps Lock should work in a Ctrl shortcut and Left Ctrl should toggle Caps Lock. LIVE should still read `unknown`.
+4. From the repository root, run `.\target\release\capswap.exe off` if the original SAVED was off, or `.\target\release\capswap.exe on` if it was on. Recheck the saved mapping, restart again and confirm the original key behavior.
+
 ## macOS
 
 Build with `cargo build --release --locked` and run `cargo xtask check`. The [backend tests](../src/platform/macos/tests.rs) use simulated services and in-memory preferences. These tests and the [HID checks](../src/platform/macos/keyboard.rs) also run on Linux and Windows with `cargo test --locked platform::macos`. On a Mac the [native property tests](../src/platform/macos/keymap/property.rs) additionally round-trip Core Foundation dictionaries. None changes a real keyboard.
@@ -50,7 +69,7 @@ cargo check --locked --workspace --all-targets --target x86_64-pc-windows-gnu
 cargo check --locked --workspace --all-targets --target aarch64-apple-darwin
 ```
 
-These checks cover compilation only. Run `cargo test --locked --workspace` on each target with a native toolchain. The frontend tests exercise missing privileges, stale device identities, delayed readback and changes awaiting a restart without modifying any keyboard. Check that `capswap --help` only advertises supported platform commands. On Windows, `capswap status` should fail explicitly and opening the tray should show the backend error with no switches.
+These checks cover compilation only. Run `cargo test --locked --workspace` on each target with a native toolchain. The frontend tests exercise missing privileges, stale device identities, delayed readback and changes awaiting a restart without modifying any keyboard. Check that `capswap --help` only advertises supported platform commands.
 
 ## Arch package inspection
 

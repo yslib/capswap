@@ -2,7 +2,23 @@
 
 <a href="https://slint.dev/"><img alt="Made with Slint" src="https://raw.githubusercontent.com/slint-ui/slint/v1.19.1/logo/MadeWithSlint-logo-whitebg.png" width="106"></a>
 
-[macOS](#macos) · [Arch Linux](#install-on-arch-linux) · [Linux authorization](#authorization) · [Tray](#tray) · [Command line](#command-line) · [Uninstall on Linux](#uninstall)
+[Windows](#windows) · [macOS](#macos) · [Arch Linux](#install-on-arch-linux) · [Linux authorization](#authorization) · [Tray](#tray) · [Command line](#command-line) · [Uninstall on Linux](#uninstall)
+
+## Windows
+
+**One setting covers all keyboards and users. Changes take effect after you restart Windows.** No service or startup item is needed. Build with Rust 1.95+ and the matching Windows build tools. In PowerShell, run these commands from the repository root.
+
+```powershell
+cargo build --release --locked
+.\target\release\capswap.exe list
+.\target\release\capswap.exe tray
+```
+
+The single row `system` shows **SAVED**, the [Windows Scancode Map](https://learn.microsoft.com/en-us/previous-versions/windows/hardware/hid/keyboard-and-mouse-class-drivers#scan-code-mapper-for-keyboards) setting for the next restart. **LIVE** stays `unknown` even after restarting because Capswap cannot query the active map. Record SAVED before you make a change.
+
+In the tray, choose **Turn on after restart** or **Turn off after restart**. From PowerShell, use `.\target\release\capswap.exe on` or `.\target\release\capswap.exe off`. The command `switch` inverts SAVED. Omitting the ID, specifying `system` and passing `--all` all edit the same setting. Reads and requests for the already saved value need no elevation. Allow the administrator prompt for a change, check `status`, then choose **Restart** in Windows when ready. Capswap never initiates a restart.
+
+Capswap preserves unrelated entries and refuses malformed maps or conflicting assignments of either key. To undo your change, set the original SAVED value and restart Windows again. Quitting the tray and deleting the executable leaves the system setting in place.
 
 ## macOS
 
@@ -57,6 +73,8 @@ sudo capswap access grant "$USER"
 The CLI and tray can then read and change mappings in that account's active local sessions. Any process running there as the authorized account can request the same limited operations. A new grant replaces the previous account. To revoke the grant, run `sudo capswap access revoke "$USER"` with the authorized name. Quit and restart the tray after changing access to end any already-authorized read stream.
 
 ## Use
+
+The per-keyboard controls and commands below apply to Linux and macOS. For the system-wide setting, see [Windows](#windows).
 
 ### Tray
 
@@ -113,7 +131,7 @@ See [macOS](#macos) for native Modifier Keys preferences. Linux uses systemd-ude
 
 ## Uninstall
 
-For macOS, see the [removal steps above](#macos). On Arch Linux, quit the tray. Use `sudo capswap off ID` for each keyboard you want to restore, including disconnected ones when you reconnect them. Revoke any local grant with `sudo capswap access revoke "$USER"` before removal. Then run `sudo pacman -R capswap`. Pacman leaves the local files under `/etc` alone. **Native rules continue to work even after uninstall.** For devices you cannot reconnect, review and remove only the relevant generated rules, then run `sudo udevadm control --reload`. Reloading rules alone does not reset the current kernel mapping.
+See the removal steps above for [Windows](#windows) or [macOS](#macos). On Arch Linux, quit the tray. Use `sudo capswap off ID` for each keyboard you want to restore, including disconnected ones when you reconnect them. Revoke any local grant with `sudo capswap access revoke "$USER"` before removal. Then run `sudo pacman -R capswap`. Pacman leaves the local files under `/etc` alone. **Native rules continue to work even after uninstall.** For devices you cannot reconnect, review and remove only the relevant generated rules, then run `sudo udevadm control --reload`. Reloading rules alone does not reset the current kernel mapping.
 
 ## Further reading
 

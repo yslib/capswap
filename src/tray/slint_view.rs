@@ -35,6 +35,7 @@ slint::slint! {
         height: content.preferred-height;
         in property <[DeviceRow]> devices;
         in property <string> notice;
+        in property <string> save-label;
         in property <bool> offer-verification;
         in property <bool> switchable;
         in property <bool> can-link;
@@ -47,6 +48,7 @@ slint::slint! {
         callback choose(bool);
         callback cancel();
         callback toggle-all();
+        callback save-for-restart();
         callback retry();
         callback details();
         callback toggle(string);
@@ -143,6 +145,10 @@ slint::slint! {
                     text: "Reapply to all";
                     clicked => { root.retry(); }
                 }
+                if root.save-label != "" : Button {
+                    text: root.save-label;
+                    clicked => { root.save-for-restart(); }
+                }
                 if root.offer-verification : Button {
                     text: "Verify keyboard state…";
                     clicked => { root.verify(); }
@@ -197,6 +203,14 @@ fn render(window: &KeyboardPanel, panel: &Panel) {
     window.set_expanded(group.is_some_and(|g| g.expanded));
     window.set_devices(ModelRc::new(VecModel::from(devices)));
     window.set_notice(panel.notice.as_str().into());
+    window.set_save_label(
+        match panel.save_for_restart {
+            Some(true) => "Turn on after restart",
+            Some(false) => "Turn off after restart",
+            None => "",
+        }
+        .into(),
+    );
     window.set_offer_verification(panel.offer_verification);
 }
 
@@ -272,6 +286,10 @@ fn bind_panel(window: &KeyboardPanel, dispatch: Rc<impl Fn(Event) + 'static>) {
     window.on_toggle_all({
         let dispatch = dispatch.clone();
         move || dispatch(Event::ToggleAll)
+    });
+    window.on_save_for_restart({
+        let dispatch = dispatch.clone();
+        move || dispatch(Event::SaveForRestart)
     });
     window.on_retry({
         let dispatch = dispatch.clone();

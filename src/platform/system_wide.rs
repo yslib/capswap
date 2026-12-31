@@ -5,7 +5,7 @@ use crate::model::{
 };
 use std::io;
 
-const ID: &str = "system";
+pub(super) const ID: &str = "system";
 
 #[derive(Clone)]
 pub(crate) struct State {
@@ -18,7 +18,8 @@ pub(crate) struct State {
 pub(crate) trait SystemSetting {
     fn read(&self) -> io::Result<State>;
 
-    /// Call resolve with the live mapping inside the native write transaction.
+    /// Resolve against the setting being edited inside the transaction.
+    /// For next-boot settings this is the stored map, never a claim about LIVE.
     /// Abort on error and preserve unrelated assignments. Only the native code
     /// knows when the new setting will take effect.
     fn update(&self, resolve: impl FnOnce(Mapping) -> io::Result<bool>) -> io::Result<ApplyResult>;
@@ -48,13 +49,13 @@ impl<S: SystemSetting> Backend for SystemWide<S> {
     fn update(&self, target: Target<'_>, action: Action) -> io::Result<ApplyResult> {
         // Reject foreign IDs before opening a write transaction.
         target.select(&[ID], |id, selector| self.matches(id, selector))?;
-        self.0.update(|live| {
-            if live == Mapping::Custom {
+        self.0.update(|current| {
+            if current == Mapping::Custom {
                 return Err(io::Error::other(
                     "refusing to overwrite a custom key mapping",
                 ));
             }
-            action.resolve([Ok(live)])
+            action.resolve([Ok(current)])
         })
     }
 }

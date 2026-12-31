@@ -18,9 +18,14 @@ mod macos;
 #[cfg(target_os = "macos")]
 pub(crate) use macos::MacOS as Native;
 
-#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+#[cfg(any(windows, test))]
+mod windows;
+#[cfg(windows)]
+pub(crate) use windows::Windows as Native;
+
+#[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
 mod unsupported;
-#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+#[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
 pub(crate) use unsupported::Unsupported as Native;
 
 /// Private and administrative requests are consumed before public parsing.
@@ -60,8 +65,8 @@ pub(crate) trait Platform {
 
 /// For native operations that can run locally without prompting or blocking the UI.
 #[cfg_attr(
-    target_os = "linux",
-    allow(dead_code, reason = "Linux delegates to polkit")
+    any(target_os = "linux", windows),
+    allow(dead_code, reason = "these platforms provide their own authorization")
 )]
 pub(crate) struct Direct;
 

@@ -22,6 +22,12 @@ fn usage_is_available_without_a_desktop() {
         cfg!(target_os = "linux")
     );
     assert!(!usage.contains("capswap restore"));
+    if cfg!(windows) {
+        assert!(usage.contains("Scancode Map"));
+        assert!(usage.contains("system-wide"));
+        assert!(usage.contains("Restart Windows"));
+        assert!(!usage.contains("__windows-update"));
+    }
     if cfg!(target_os = "macos") {
         assert!(usage.contains("Modifier Keys"));
         assert!(usage.contains("exactly one connected keyboard"));
@@ -51,6 +57,8 @@ fn reject_malformed_invocations_before_backend_access() {
         &["restore", "--all"],
         &["__apply"],
         &["__apply", "event7"],
+        &["__windows-update"],
+        &["__windows-update", "on", "extra"],
         &["access", "grant"],
         &["access", "grant", ""],
         &["access", "grant", "--all"],

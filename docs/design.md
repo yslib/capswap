@@ -1,27 +1,27 @@
 # Capswap 设计与开发指南
 
-本文说明 Capswap 的键盘识别、映射读写、托盘联动和授权机制，并列出开发与验收入口。Linux 和 macOS 支持逐键盘操作，Windows 目前只有接口。
+本文说明 Capswap 的键盘识别、映射读写、托盘联动和授权机制，并列出开发与验收入口。Linux 和 macOS 支持逐键盘操作，Windows 使用全机共享的设置，重启后对所有用户和键盘生效。
 
 [安装和使用](usage.md) · [英文架构概览](architecture.md) · [硬件验收](testing.md) · [修改入口与验证](#修改入口与验证)
 
 ## 产品约束
 
-Capswap 只交换物理 Caps Lock 和左 Ctrl，右 Ctrl 保持原样。典型场景是一台笔记本同时连接内置键盘和经显示器 KVM 接入的 HHKB。用户可以让内置键盘交换、HHKB 保持原样，也可以临时让所有键盘一起切换。应用不根据品牌、机型或操作系统猜测用户想要的布局。
+Capswap 只交换物理 Caps Lock 和左 Ctrl，右 Ctrl 保持原样。典型场景是一台笔记本同时连接内置键盘和经显示器 KVM 接入的 HHKB。在 Linux 和 macOS 上，用户可以让内置键盘交换、HHKB 保持原样，也可以临时让所有键盘一起切换。应用不根据品牌、机型或操作系统猜测用户想要的布局。
 
 下面五条约束决定了实现方式。
 
 1. **显示可信。** 开关表示刚从设备读回的映射。读不到、存在歧义或映射异常时，显示原因，不能把未知画成关闭。
-2. **同时在线的键盘可独立操作。** 无法区分时拒绝写入。换端口后允许出现新 ID，也接受同型号替换设备继承同一端口的配置。
-3. **键位交给系统持久化。** Linux 通过 udev 在启动或热插拔时恢复。macOS 使用当前用户在本机的系统修饰键偏好，由系统在登录或重连时应用。Capswap 不维护自己的持久化配置，退出托盘后设置仍然保留。固件和早期磁盘解锁界面不在保证范围内。
-4. **联动只属于当前托盘进程。** 解除联动保留当前键位。每次启动都从独立模式读取当前映射。
-5. **保持交付简单。** CLI、Slint 托盘和受限提权入口共用一个二进制。安装、升级和卸载由包管理器负责。
+2. **按原生设置的范围操作。** 逐键盘后端无法区分设备时拒绝写入。换端口后允许出现新 ID，也接受同型号替换设备继承同一端口的配置。全机设置只显示一行。
+3. **键位交给系统持久化。** Linux 通过 udev 在启动或热插拔时恢复。macOS 使用当前用户在本机的系统修饰键偏好，由系统在登录或重连时应用。Windows 重启时加载注册表中的扫描码映射。Capswap 不维护自己的持久化配置，退出托盘后设置仍然保留。固件和早期磁盘解锁界面不在保证范围内。
+4. **联动只属于当前托盘进程。** 支持联动的平台每次启动都从独立模式读取当前映射。解除联动保留当前键位。
+5. **保持交付简单。** CLI、Slint 托盘和受限提权入口共用一个二进制。Arch Linux 的安装、升级和卸载由包管理器负责。
 
 ## 三种状态
 
 | 问题 | 数据来源 | 生命周期 | 谁可以改变它 |
 | --- | --- | --- | --- |
 | 此刻这两个键映射到什么 | `Keyboard.mapping`，CLI 的 `LIVE` | 当前设备或 HID 服务实例 | 驱动、udev、capswap 或其他改键工具 |
-| 下次设备初始化时是否请求交换 | `Keyboard.configured`，CLI 的 `SAVED` | Linux 的 udev 规则或 macOS 的系统修饰键偏好 | 显式设置、联动产生的设置或管理员修改规则 |
+| 下次系统应用设置时是否请求交换 | `Keyboard.configured`，CLI 的 `SAVED` | Linux 的 udev 规则、macOS 的系统修饰键偏好或 Windows 的扫描码映射 | 显式设置、联动产生的设置或管理员修改规则 |
 | 新接入的键盘应该跟随哪个值 | `Session.target` | 单个托盘进程 | 用户建立联动、改变联动目标或解除联动 |
 
 三者允许暂时不同。`SAVED=on` 只说明当前设备有已保存的交换偏好，不能证明它已经生效。Linux 上 `LIVE` 反映物理设备的内核键位，keyd、桌面 XKB 或应用仍可能再次转换。检测到 keyd 虚拟键盘时仅提示，不接管其服务和配置。
@@ -32,6 +32,7 @@ Capswap 只交换物理 Caps Lock 和左 Ctrl，右 Ctrl 保持原样。典型�
 | 同一把键盘的接口结果不一致 | `mixed` | 不显示开关。显式 `on` 或 `off` 可尝试统一，仍须逐接口预检 |
 | 两个键中有其他自定义映射 | `custom` | 不显示开关，拒绝覆盖 |
 | 设备消失、权限不足或查询失败 | `unknown` | 显示诊断。可申请只读验证，不用 `SAVED` 补值 |
+| 只能读写重启后生效的设置 | `LIVE=unknown` | 显示保存值和重启后生效的操作按钮，隐藏实时开关 |
 
 后端把额外的写入限制放进同一份快照的 `Keyboard.access`。例如，两把键盘的实时值分别为开和关，但系统只提供一个共享偏好键。后端返回 `WriteAccess::ReadOnly(reason)`，CLI 在最后一列注明原因，托盘显示禁用的开关和实测位置。其他后端即使没有保存层，也可以返回 `Writable`。真正执行时仍须重新枚举、选择和预检。
 
@@ -54,6 +55,8 @@ Capswap 只交换物理 Caps Lock 和左 Ctrl，右 Ctrl 保持原样。典型�
 
 ### 选择目标与批量操作
 
+下表描述逐键盘后端。Windows 把所有键盘视作唯一的逻辑目标 [`system`](#windows-后端)。
+
 | 操作 | 作用范围 | 决策位置 |
 | --- | --- | --- |
 | `list`、`status [ID]` | 全部或唯一匹配的键盘 | 只读。无匹配或多重匹配的指定 ID 报错 |
@@ -66,7 +69,7 @@ Capswap 只交换物理 Caps Lock 和左 Ctrl，右 Ctrl 保持原样。典型�
 
 逐设备后端持锁重新枚举，再用 `Target::select` 选择目标。`Action::resolve` 只为 `switch` 读取实时值并取反。托盘根据已展示的值发送显式 `Action::Set`，避免授权等待期间再次取反。显式设置仍需后端预检。Linux 批量操作只影响执行时在线的键盘，不会改变另一个进程的联动目标。
 
-CLI 查询以制表符分隔，列顺序为 `ID`、`SAVED`、`LIVE`、`KEYBOARD`。查询成功仍可能包含未知状态，调用方需要检查 `LIVE`。读取 LIVE 失败的诊断写到 stderr。委托执行时由 helper 输出一次结果，父进程不重复打印。
+CLI 查询以制表符分隔，列顺序为 `ID`、`SAVED`、`LIVE`、`KEYBOARD`。查询成功仍可能包含未知状态，调用方需要检查相应的列。读取 LIVE 失败的诊断写到 stderr。Linux 委托执行时由 helper 输出一次结果。Windows 提权进程没有共享输出流，由父进程读回保存值并输出一次结果。
 
 ## 联动交互
 
@@ -94,6 +97,14 @@ CLI 查询以制表符分隔，列顺序为 `ID`、`SAVED`、`LIVE`、`KEYBOARD`
 
 - 托盘仍联动时插回 HHKB，系统可能先按这把键盘自己的设置恢复交换。托盘观察到新实例后，若实时值仍为 on，就请求关闭交换，同时更新 macOS 修饰键偏好或删除 Linux 的交换规则。这个过程可能存在短暂差异。
 - 先解除联动或退出托盘，再插回 HHKB，它仍沿用上次保存的交换规则。联动操作只更改执行时在线的键盘。
+
+## Windows 后端
+
+[Windows 后端](../src/platform/windows/native.rs) 通过 `SystemWide` 暴露 `system`。省略 ID、指定 `system` 或传入 `--all` 都操作同一个注册表值。读到的设置只代表下次重启时要加载的映射，无法据此判断当前映射或是否仍待重启。因此 `LIVE` 始终为 `unknown`，`switch` 在事务内对保存值取反。快照用 `WriteAccess::OnRestart` 表示可以修改重启后的设置。托盘显示保存值，点击按钮提交明确的开关目标，不启动联动会话。
+
+[扫描码解析](../src/platform/windows/scancode.rs) 遵循 [微软的格式说明](https://learn.microsoft.com/en-us/previous-versions/windows/hardware/hid/keyboard-and-mouse-class-drivers#scan-code-mapper-for-keyboards)。只处理源键 Caps Lock（`003A`）和左 Ctrl（`001D`），按原顺序保留右 Ctrl（`E01D`）等其他源键的条目。值不存在表示关闭交换，格式错误或源键重复时报错，单向交换和这两个源键的自定义映射只读。
+
+查询和已满足的显式设置无需提权。需要管理员权限时，[授权模块](../src/platform/windows/elevate.rs) 通过 UAC 启动同一程序的受限写入入口，托盘在工作线程等待。[注册表事务](../src/platform/windows/registry.rs) 重新读取 `HKLM\SYSTEM\CurrentControlSet\Control\Keyboard Layout` 下的 `Scancode Map`，更新后逐字节核对再提交。移除最后一条映射时只删除该值。事务失败即停止。写入成功后提示重启，由用户决定重启时间，无需常驻服务。
 
 ## macOS 后端
 
@@ -192,7 +203,7 @@ CLI 查询以制表符分隔，列顺序为 `ID`、`SAVED`、`LIVE`、`KEYBOARD`
 | --- | --- | --- |
 | `IndependentOnly` | 逐把显示，不提供联动入口 | 默认能力。实现 `Backend`，对不支持的批量请求明确报错 |
 | `Switchable` | 可在独立和联动间切换 | Linux 和 macOS 使用。`Backend::update` 在一次事务中处理一个或全部目标，联动策略留在托盘 |
-| `LinkedOnly` | 固定显示一个共享开关或诊断 | 用 `SystemWide<S>` 包装一个系统设置，无需枚举物理键盘或跟踪热插拔 |
+| `LinkedOnly` | 固定显示一个共享设置或诊断 | Windows 使用。用 `SystemWide<S>` 包装一个系统设置，无需枚举物理键盘或跟踪热插拔 |
 
 ### 接入一个系统级设置
 
@@ -200,14 +211,12 @@ CLI 查询以制表符分隔，列顺序为 `ID`、`SAVED`、`LIVE`、`KEYBOARD`
 
 平台只需为原生设置实现 `SystemSetting` 的两个方法。
 
-1. `read` 返回 `State`，分别报告 `configured`、`mapping` 和 `restart_required`。无法核实实时值时返回带原因的 `Mapping::Unknown`。
-2. `update` 在原生写事务内调用一次 `resolve(live)?`，获得目标值。解析失败就终止。后端还要检查原生数据、保护无关映射、写入并报告 `ApplyResult`。需要重启时返回 `RestartRequired`，后续快照仍由系统状态决定，不缓存预期值。
+1. `read` 返回 `State`，分别报告 `configured`、`mapping`、`access` 和 `restart_required`。无法核实实时值时返回带原因的 `Mapping::Unknown`。
+2. `update` 在原生写事务内对正在编辑的映射调用一次 `resolve`，获得目标值。解析失败就终止。后端还要检查原生数据、保护无关映射、写入并报告 `ApplyResult`。需要重启时返回 `RestartRequired`，后续快照仍由系统状态决定，不缓存预期值。
 
 ### 授权与桌面集成
 
-快速、无需弹窗的本地操作可直接使用 `Direct`。需要提权或异步执行时，实现 `Authorization`，后台写入用 `pending` 报告进度。仅在支持额外的只读验证时返回 `Verification::Local { can_verify: true }` 并实现 `verify`。否则未知值只显示原因。桌面初始化分别放入 `Platform::prepare_tray` 和 `Platform::tray_created`。Linux 在创建图标前等待托盘宿主，创建后、窗口显示前设置 XDG 应用 ID。
-
-Windows 目前仍使用 [unsupported.rs](../src/platform/unsupported.rs)，不会实际改键。若 Windows 使用机器级注册表映射，可接入 `SystemWide`。
+快速、无需弹窗的本地操作可直接使用 `Direct`。需要提权或异步执行时，实现 `Authorization`，后台写入用 `pending` 报告进度。仅在支持额外的只读验证时返回 `Verification::Local { can_verify: true }` 并实现 `verify`。只支持下次重启设置的后端提供单独的操作按钮。桌面初始化分别放入 `Platform::prepare_tray` 和 `Platform::tray_created`。Linux 在创建图标前等待托盘宿主，创建后、窗口显示前设置 XDG 应用 ID。
 
 ## Arch Linux 打包与安装
 
@@ -224,6 +233,7 @@ Windows 目前仍使用 [unsupported.rs](../src/platform/unsupported.rs)，不�
 | --- | --- | --- |
 | CLI 语法、批量操作 | [model.rs](../src/model.rs)、[app.rs](../src/app.rs)、[CLI 集成测试](../tests/cli.rs) | 空选择、多设备省略 ID、混合状态取反、受限参数和重复执行 |
 | 托盘与联动 | [Presenter 测试](../src/tray/tests.rs)、[link.rs](../src/tray/link.rs) | 取消、授权失败、同时到达、同 ID 快速重连、外部修改、解除联动零写入 |
+| Windows 全机设置 | [扫描码测试](../src/platform/windows/scancode.rs)、[模拟事务](../src/platform/windows/tests.rs)、[真机验收](testing.md#windows) | 保留无关映射、拒绝冲突、读回失败、取消授权、重启和还原 |
 | 新键盘或选择器 | [discovery.rs](../src/platform/linux/discovery.rs)、[selectors.rs](../src/platform/linux/selectors.rs) | 同型号同序列号、复合接口、端口变化、USB 根集线器版本、属性特殊字符 |
 | 写入与原生规则 | [evdev.rs](../src/platform/linux/evdev.rs)、[rules.rs](../src/platform/linux/rules.rs) | 第二个键写入失败、读回不符、规则冲突、重载失败、撤销部分写入 |
 | 提权与读取 | [access.rs](../src/platform/linux/access.rs)、[watch.rs](../src/platform/linux/watch.rs) | 无授权、取消、管道断开、写入前的快照延迟到达、安装版本不同 |
