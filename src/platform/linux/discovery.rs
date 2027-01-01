@@ -1,7 +1,7 @@
 //! Read-only input discovery. Group by live physical parent, never by preference ID:
 //! two different keyboards may claim the same serial number.
-pub(super) use super::super::fingerprint;
-use super::super::usable_serial;
+pub(super) use crate::platform::identity::fingerprint;
+use crate::platform::identity::{label, usable_serial};
 use std::collections::BTreeMap;
 use std::fs;
 use std::io;
@@ -97,11 +97,7 @@ fn inspect(event: &Path) -> Option<(PathBuf, String, String, Node)> {
     // keyd/uinput lacks a hardware parent. Bluetooth UHID does have one,
     // even when its device path starts with /sys/devices/virtual.
     let hardware = input.join("device").canonicalize().ok()?;
-    let name = attr(&input, "name")?
-        .replace(char::is_control, " ")
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ");
+    let name = label(&attr(&input, "name")?);
     let (parent, id, scan) = match attr(&input, "id/bustype")?.as_str() {
         "0011" => {
             let port = hardware

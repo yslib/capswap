@@ -2,7 +2,7 @@
 
 ## Windows
 
-Run `cargo test --locked platform::windows` on any host for the [binary map tests](../src/platform/windows/scancode.rs) and [simulated edits](../src/platform/windows/tests.rs). These tests leave the machine registry untouched. For a native trial, use an ordinary PowerShell session from the repository root.
+Run `cargo test --locked platform::windows` on any host for the [binary map tests and simulated edits](../src/platform/windows/tests.rs). These tests leave the machine registry untouched. For a native trial, use an ordinary PowerShell session from the repository root.
 
 ```powershell
 cargo build --release --locked

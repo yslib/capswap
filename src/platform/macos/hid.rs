@@ -1,6 +1,7 @@
 //! Access the individual HID services, never the global event system property.
-use super::keyboard::{MODIFIERS, USER_MAP, identifier, label, live_map, primary_keyboard};
+use super::keyboard::{MODIFIERS, USER_MAP, identifier, live_map, primary_keyboard};
 use super::{Device, Layer, Service, keymap::KeyMap, saved};
+use crate::platform::identity::label;
 use libloading::os::unix::Library;
 use objc2_core_foundation::{
     CFAllocator, CFBoolean, CFDictionary, CFNumber, CFRetained, CFString, CFType,

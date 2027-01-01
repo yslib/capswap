@@ -280,6 +280,23 @@ fn failed_native_write_or_readback_rolls_back_both_layers() {
 }
 
 #[test]
+fn turning_off_an_already_normal_map_preserves_absent_and_empty_preferences() {
+    for saved in [None, Some(KeyMap::default())] {
+        let device = fake("hid:1:2:3", "1-2-0");
+        device.service.saved.replace(saved.clone());
+        update(
+            std::slice::from_ref(&device),
+            Target::Only,
+            Action::Set(false),
+        )
+        .unwrap();
+        assert!(device.service.writes.borrow().is_empty());
+        assert_eq!(device.read(Layer::Saved).unwrap(), saved);
+        assert_eq!(device.read(Layer::Live).unwrap(), Some(KeyMap::default()));
+    }
+}
+
+#[test]
 fn rollback_preserves_concurrent_edits_and_original_empty_arrays() {
     let device = fake("hid:1:2:3", "1-2-0");
     device.service.saved.replace(Some(KeyMap::default()));

@@ -10,21 +10,13 @@ use std::os::unix::fs::{FileTypeExt, MetadataExt, OpenOptionsExt};
 // Always in physical Caps Lock, left Ctrl order. These are Linux KEY_* codes.
 type Pair = [u32; 2];
 const NORMAL: Pair = [58, 29];
-const SWAPPED: Pair = [29, 58];
+const SWAPPED: Pair = [NORMAL[1], NORMAL[0]];
 
 pub(super) fn scancodes(scan: &Scan) -> Pair {
     match scan {
         Scan::AtTranslated => [0x3a, 0x1d],
         Scan::AtRaw => [0x58, 0x14],
         Scan::Hid => [0x70039, 0x700e0],
-    }
-}
-
-fn mapping(keys: Pair) -> Mapping {
-    match keys {
-        NORMAL => Mapping::Normal,
-        SWAPPED => Mapping::Swapped,
-        _ => Mapping::Custom,
     }
 }
 
@@ -123,7 +115,7 @@ pub(crate) fn inspect(nodes: &[Node]) -> Result<Mapping> {
         let keys = Device::open(node, false)
             .and_then(|device| device.read())
             .map_err(|e| Error::new(e.kind(), format!("/dev/input/{} · {e}", node.event)))?;
-        let current = mapping(keys);
+        let current = Mapping::from_pair(NORMAL, keys);
         combined = Some(match combined {
             Some(previous) if previous != current => Mapping::Mixed,
             _ => current,
@@ -155,10 +147,8 @@ fn apply(
     let mut before = Vec::with_capacity(devices.len());
     for device in devices.iter() {
         let pair = device.read()?;
-        if pair != NORMAL && pair != SWAPPED {
-            return Err(Error::other("refusing to overwrite a custom key mapping"));
-        }
-        if pair != target && device.held()? {
+        let current = Mapping::from_pair(NORMAL, pair).checked_swapped()?;
+        if current != enabled && device.held()? {
             return Err(Error::new(
                 ErrorKind::WouldBlock,
                 "release Caps Lock and left Ctrl first",

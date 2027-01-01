@@ -203,19 +203,16 @@ impl<'a, S: Service> Change<'a, S> {
     }
 
     fn resolve(&mut self, enabled: bool) -> io::Result<()> {
-        let original = self.before.as_ref().cloned().unwrap_or_default();
+        let empty = KeyMap::default();
+        let original = self.before.as_ref().unwrap_or(&empty);
         let next = original
             .changed(enabled)
             .map_err(|e| io::Error::other(format!("{} {:?}: {e}", self.device.id, self.layer)))?;
-        // System Settings removes the preference when its last pair is removed.
-        // Preserve the distinction between absent and empty during rollback.
-        self.after = if next == original {
-            self.before.clone()
-        } else if self.layer == Layer::Saved && next.is_empty() {
-            None
-        } else {
-            Some(next)
-        };
+        // Preserve an explicit empty preference on no-op. Removing the last
+        // pair deletes the preference, but live maps always remain present.
+        let keep_empty =
+            self.layer == Layer::Live || self.before.as_ref().is_some_and(KeyMap::is_empty);
+        self.after = (keep_empty || !next.is_empty()).then_some(next);
         Ok(())
     }
 

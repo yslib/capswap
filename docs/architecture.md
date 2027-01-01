@@ -16,11 +16,13 @@ The CLI parses public commands and formats responses. The tray presenter convert
 
 Each `Keyboard` snapshot carries native write restrictions in `access`. Both frontends preserve known live readings when the backend returns `WriteAccess::ReadOnly(reason)`. An unknown saved preference alone says nothing about write access. Selection ambiguity, mapping validity and deferred activation remain separate checks. The transaction always checks current conditions again.
 
+All three backends pass the destinations of physical Caps Lock and left Ctrl to `Mapping::from_pair` in that order. Each backend supplies its own key codes and validates its native format. Only identity and a complete swap can be edited. Linux and macOS also share [device name and serial handling](../src/platform/identity.rs) while choosing their own hardware identifiers.
+
 ## Request flow
 
 Both frontends submit a typed `Operation`. A CLI command waits for a response. A tray click requests an explicit value for one verified keyboard or the group and returns to the event loop. A pending write hides the switches until another reading arrives. Delegated operations never run a second time locally.
 
-`Operation::Update(Action, Target)` carries the user's selection through authorization. An omitted ID means `Target::Only`, an explicit ID means `Target::Id`, and only `--all` or a group action produces `Target::All`. The Linux helper retains the same argument format. Each batch uses one authorization.
+`Operation::Update(Action, Target)` carries the user's selection through authorization. An omitted ID means `Target::Only`, an explicit ID means `Target::Id`, and only `--all` or a group action produces `Target::All`. The CLI and helpers share the verbs defined by `Action`. Each helper still validates its own argument list and allowed targets. Each batch uses one authorization.
 
 For per-device updates, `Target::select` borrows the whole nonempty inventory or a single matching entry inside the write transaction. Missing and ambiguous selections fail. `Action::resolve` inverts a unanimous, known live state for `switch`. A next-boot backend resolves `switch` against the stored setting instead. Explicit sets skip this toggle read. The backend still checks for conflicting assignments and verifies native writes.
 
@@ -50,7 +52,7 @@ The [Windows backend](../src/platform/windows/native.rs) exposes one machine-wid
 
 The [map parser](../src/platform/windows/scancode.rs) follows the [Windows scan code mapper format](https://learn.microsoft.com/en-us/previous-versions/windows/hardware/hid/keyboard-and-mouse-class-drivers#scan-code-mapper-for-keyboards). It treats an absent value as off and rejects malformed maps and duplicate sources. A partial swap or a custom assignment of Caps Lock (`003A`) or Left Ctrl (`001D`) makes the setting read-only. Edits preserve all other source entries, including Right Ctrl (`E01D`), in their original order.
 
-Reads run locally. When a change needs elevation, [the launcher](../src/platform/windows/elevate.rs) asks UAC to run the same executable with a fixed update command. The writer reports its result through a private exit code. The caller checks it against a fresh read of SAVED. The CLI waits synchronously and the tray waits on a worker thread. The writer re-reads `Scancode Map` under `HKLM\SYSTEM\CurrentControlSet\Control\Keyboard Layout` in a [registry transaction](../src/platform/windows/registry.rs), resolves the action, edits the binary value and verifies it before committing. Removing the last mapping deletes only that value. Transaction failures never fall back to an unprotected write.
+Reads run locally. When a change needs elevation, [the launcher](../src/platform/windows/elevate.rs) asks UAC to run the same executable with a fixed update command. The writer reports its result through a private exit code. The caller checks it against a fresh read of SAVED. The CLI waits synchronously and the tray waits on a worker thread. The writer re-reads `Scancode Map` under `HKLM\SYSTEM\CurrentControlSet\Control\Keyboard Layout` in a [registry transaction](../src/platform/windows/registry.rs), parses it once and resolves the action. A matching setting skips serialization and writing. Otherwise the writer verifies the new bytes before committing. Removing the last mapping deletes only that value. Transaction failures never fall back to an unprotected write.
 
 ## macOS HID services
 

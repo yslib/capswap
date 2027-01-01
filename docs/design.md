@@ -51,7 +51,9 @@ Capswap 只交换物理 Caps Lock 和左 Ctrl，右 Ctrl 保持原样。典型�
 | [Presenter](../src/tray/mod.rs) | 从快照导出可编辑状态，处理用户意图和联动 | 保持独立于窗口控件，可用模拟后端测试 |
 | [Slint 视图](../src/tray/slint_view.rs) | 托盘注册、窗口、定时刷新、控件事件 | 点击只提交意图，等待读回后更新开关 |
 
-`Platform::entry` 先区分普通请求、已处理的管理请求和受限请求。普通操作经 `Application::execute` 交给授权层。返回 `Dispatch::Local` 才执行 `Application::local`。通过验证的受限请求直接进入 `local`，避免再次提权或递归启动 GUI。
+`Platform::entry` 先区分普通请求、已处理的管理请求和受限请求。普通操作经 `Application::execute` 交给授权层。返回 `Dispatch::Local` 才执行 `Application::local`。CLI 和提权入口共用 `Action` 定义的操作名。Linux 和 Windows 分别校验受限参数，校验通过后直接执行本地操作，避免重复提权。
+
+三个后端都按物理 Caps Lock、左 Ctrl 的顺序，将本平台的默认键码和实际目标键码交给 `Mapping::from_pair`。只有原位和完整互换允许写入。各平台自行校验原生格式并保留无关映射。Linux 和 macOS 还共用[设备名称清理、序列号筛选和指纹计算](../src/platform/identity.rs)，设备标识所用的硬件属性仍由各后端选择。
 
 ### 选择目标与批量操作
 
@@ -104,7 +106,7 @@ CLI 查询以制表符分隔，列顺序为 `ID`、`SAVED`、`LIVE`、`KEYBOARD`
 
 [扫描码解析](../src/platform/windows/scancode.rs) 遵循 [微软的格式说明](https://learn.microsoft.com/en-us/previous-versions/windows/hardware/hid/keyboard-and-mouse-class-drivers#scan-code-mapper-for-keyboards)。只处理源键 Caps Lock（`003A`）和左 Ctrl（`001D`），按原顺序保留右 Ctrl（`E01D`）等其他源键的条目。值不存在表示关闭交换，格式错误或源键重复时报错，单向交换和这两个源键的自定义映射只读。
 
-查询和已满足的显式设置无需提权。需要管理员权限时，[授权模块](../src/platform/windows/elevate.rs) 通过 UAC 启动同一程序的受限写入入口，托盘在工作线程等待。[注册表事务](../src/platform/windows/registry.rs) 重新读取 `HKLM\SYSTEM\CurrentControlSet\Control\Keyboard Layout` 下的 `Scancode Map`，更新后逐字节核对再提交。移除最后一条映射时只删除该值。事务失败即停止。写入成功后提示重启，由用户决定重启时间，无需常驻服务。
+查询和已满足的显式设置无需提权。需要管理员权限时，[授权模块](../src/platform/windows/elevate.rs) 通过 UAC 启动同一程序的受限写入入口，托盘在工作线程等待。[注册表事务](../src/platform/windows/registry.rs) 重新读取 `HKLM\SYSTEM\CurrentControlSet\Control\Keyboard Layout` 下的 `Scancode Map`，只解析一次。已满足请求时跳过编码和写入，发生改动时逐字节核对再提交。移除最后一条映射时只删除该值。事务失败即停止。写入成功后提示重启，由用户决定重启时间，无需常驻服务。
 
 ## macOS 后端
 
@@ -233,7 +235,7 @@ CLI 查询以制表符分隔，列顺序为 `ID`、`SAVED`、`LIVE`、`KEYBOARD`
 | --- | --- | --- |
 | CLI 语法、批量操作 | [model.rs](../src/model.rs)、[app.rs](../src/app.rs)、[CLI 集成测试](../tests/cli.rs) | 空选择、多设备省略 ID、混合状态取反、受限参数和重复执行 |
 | 托盘与联动 | [Presenter 测试](../src/tray/tests.rs)、[link.rs](../src/tray/link.rs) | 取消、授权失败、同时到达、同 ID 快速重连、外部修改、解除联动零写入 |
-| Windows 全机设置 | [扫描码测试](../src/platform/windows/scancode.rs)、[模拟事务](../src/platform/windows/tests.rs)、[真机验收](testing.md#windows) | 保留无关映射、拒绝冲突、读回失败、取消授权、重启和还原 |
+| Windows 全机设置 | [扫描码与模拟事务测试](../src/platform/windows/tests.rs)、[真机验收](testing.md#windows) | 保留无关映射、拒绝冲突、读回失败、取消授权、重启和还原 |
 | 新键盘或选择器 | [discovery.rs](../src/platform/linux/discovery.rs)、[selectors.rs](../src/platform/linux/selectors.rs) | 同型号同序列号、复合接口、端口变化、USB 根集线器版本、属性特殊字符 |
 | 写入与原生规则 | [evdev.rs](../src/platform/linux/evdev.rs)、[rules.rs](../src/platform/linux/rules.rs) | 第二个键写入失败、读回不符、规则冲突、重载失败、撤销部分写入 |
 | 提权与读取 | [access.rs](../src/platform/linux/access.rs)、[watch.rs](../src/platform/linux/watch.rs) | 无授权、取消、管道断开、写入前的快照延迟到达、安装版本不同 |

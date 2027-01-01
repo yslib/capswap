@@ -24,16 +24,17 @@ pub(super) fn run(action: Action) -> io::Result<ApplyResult> {
         ));
     }
     let path: Vec<_> = exe.as_os_str().encode_wide().chain([0]).collect();
+    // Both strings come from fixed constants, never from caller-supplied arguments.
+    let parameters: Vec<_> = format!("{} {}", super::HELPER, action.verb())
+        .encode_utf16()
+        .chain([0])
+        .collect();
     let mut request = SHELLEXECUTEINFOW {
         cbSize: size_of::<SHELLEXECUTEINFOW>() as u32,
         fMask: SEE_MASK_NOCLOSEPROCESS | SEE_MASK_NOASYNC | SEE_MASK_FLAG_NO_UI,
         lpVerb: w!("runas"),
         lpFile: path.as_ptr(),
-        lpParameters: match action {
-            Action::Set(true) => w!("__windows-update on"),
-            Action::Set(false) => w!("__windows-update off"),
-            Action::Switch => w!("__windows-update switch"),
-        },
+        lpParameters: parameters.as_ptr(),
         nShow: SW_HIDE,
         ..Default::default()
     };

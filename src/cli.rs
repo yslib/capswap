@@ -1,6 +1,8 @@
 //! Public command syntax and plain-text output. The application runs operations.
 use crate::app::Response;
-use crate::model::{ApplyResult, Keyboard, LinkingCapability, Mapping, Operation, WriteAccess};
+use crate::model::{
+    ApplyResult, Keyboard, LinkingCapability, Mapping, Operation, WriteAccess, state_label,
+};
 use std::io::{self, Write};
 
 const HELP: &str = "\
@@ -62,10 +64,6 @@ pub(crate) fn parse(args: &[String]) -> io::Result<Command<'_>> {
     }
 }
 
-fn state(on: bool) -> &'static str {
-    if on { "on" } else { "off" }
-}
-
 fn print_row(out: &mut impl Write, keyboard: &Keyboard) -> io::Result<()> {
     if let Mapping::Unknown(reason) = &keyboard.mapping
         && keyboard.access != WriteAccess::OnRestart
@@ -76,7 +74,7 @@ fn print_row(out: &mut impl Write, keyboard: &Keyboard) -> io::Result<()> {
         out,
         "{}\t{}\t{}\t{}",
         keyboard.id,
-        keyboard.configured.map(state).unwrap_or("unknown"),
+        keyboard.configured.map(state_label).unwrap_or("unknown"),
         keyboard.mapping.label(),
         keyboard.name,
     )?;
@@ -108,12 +106,12 @@ pub(crate) fn print(response: Response, out: &mut impl Write) -> io::Result<()> 
             }
             Ok(())
         }
-        Response::Updated(ApplyResult::Applied(on)) => writeln!(out, "{}", state(on)),
+        Response::Updated(ApplyResult::Applied(on)) => writeln!(out, "{}", state_label(on)),
         Response::Updated(ApplyResult::AlreadySaved(on)) => {
-            writeln!(out, "{} (already saved)", state(on))
+            writeln!(out, "{} (already saved)", state_label(on))
         }
         Response::Updated(ApplyResult::RestartRequired(on)) => {
-            writeln!(out, "{} (restart required)", state(on))
+            writeln!(out, "{} (restart required)", state_label(on))
         }
     }
 }
