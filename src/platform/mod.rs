@@ -7,6 +7,9 @@ use std::io;
 #[cfg(any(test, not(any(target_os = "linux", target_os = "macos"))))]
 pub(crate) mod system_wide;
 
+#[cfg(any(target_os = "linux", target_os = "macos", test))]
+mod identity;
+
 #[cfg(target_os = "linux")]
 mod linux;
 #[cfg(target_os = "linux")]
@@ -74,22 +77,4 @@ impl Authorization for Direct {
     fn delegate(&mut self, _: Operation<'_>, _: Mode) -> io::Result<Dispatch> {
         Ok(Dispatch::Local)
     }
-}
-
-// FNV-1a keeps identifiers compact and stable across Rust releases. It is not
-// authentication. Ambiguity must be checked against all connected devices.
-#[cfg(any(target_os = "linux", target_os = "macos", test))]
-fn fingerprint(value: &str) -> String {
-    let hash = value.bytes().fold(0xcbf29ce484222325_u64, |hash, byte| {
-        (hash ^ u64::from(byte)).wrapping_mul(0x100000001b3)
-    });
-    format!("{hash:016x}")
-}
-
-#[cfg(any(target_os = "linux", target_os = "macos", test))]
-fn usable_serial(s: &str) -> bool {
-    !matches!(
-        s.to_ascii_lowercase().as_str(),
-        "noserial" | "unknown" | "none"
-    ) && s.chars().any(|c| !matches!(c, '0' | ':' | '-'))
 }

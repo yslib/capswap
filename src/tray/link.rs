@@ -1,5 +1,6 @@
 //! Linking is a tray-session constraint. Only newly observed instances follow it.
 use super::Row;
+use crate::model::state_label;
 use std::time::{Duration, Instant};
 
 // Allow a few one-second polls for the OS to restore a newly attached keyboard.
@@ -136,13 +137,13 @@ impl Group {
             let confirmed = rows.iter().filter(|r| r.checked == Some(value)).count();
             format!(
                 "Target {} · {confirmed}/{} confirmed",
-                state(value),
+                state_label(value),
                 rows.len()
             )
         } else {
             match target {
                 Some(value) if rows.is_empty() => {
-                    format!("Target {} · Waiting for a keyboard", state(value))
+                    format!("Target {} · Waiting for a keyboard", state_label(value))
                 }
                 Some(_) => "New keyboards follow while Capswap is running".into(),
                 None => "System-wide setting".into(),
@@ -157,8 +158,4 @@ impl Group {
             show_details_button: target.is_some() && divergent.is_none() && checked.is_some(),
         }
     }
-}
-
-pub(super) fn state(enabled: bool) -> &'static str {
-    if enabled { "on" } else { "off" }
 }

@@ -1,6 +1,6 @@
 //! Keep the read, edit and verification on one transacted key. If Windows
 //! cannot provide a transaction, fail without attempting a plain write.
-use super::Edit;
+use super::scancode::Edit;
 use std::io;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::ptr::{null, null_mut};

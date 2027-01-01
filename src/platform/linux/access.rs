@@ -49,17 +49,12 @@ fn helper_args(operation: Operation<'_>) -> (&'static str, Option<&str>) {
         Operation::List(Some(id)) => return ("status", Some(id)),
         Operation::Update(action, target) => (action, target),
     };
-    let verb = match action {
-        Action::Set(true) => "on",
-        Action::Set(false) => "off",
-        Action::Switch => "switch",
-    };
     let selector = match target {
         Target::Only => None,
         Target::Id(id) => Some(id),
         Target::All => Some("--all"),
     };
-    (verb, selector)
+    (action.verb(), selector)
 }
 
 fn validate_selector(operation: Operation<'_>) -> io::Result<()> {

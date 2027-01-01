@@ -13,8 +13,8 @@ mod tests;
 #[cfg(windows)]
 pub(crate) use native::Windows;
 
-use super::system_wide::{ID, State};
-use crate::model::{Action, ApplyResult, Mapping, Operation, Target, WriteAccess};
+use super::system_wide::State;
+use crate::model::{Action, ApplyResult, Mapping, WriteAccess};
 use std::io;
 
 fn describe(value: Option<&[u8]>) -> io::Result<State> {
@@ -32,47 +32,14 @@ fn describe(value: Option<&[u8]>) -> io::Result<State> {
     })
 }
 
-// Dropping an uncommitted edit discards its writes.
-trait Edit {
-    fn read(&self) -> io::Result<Option<Vec<u8>>>;
-    fn replace(&mut self, value: Option<&[u8]>) -> io::Result<()>;
-    fn commit(self) -> io::Result<()>;
-}
-
-fn update(
-    mut edit: impl Edit,
-    resolve: impl FnOnce(Mapping) -> io::Result<bool>,
-) -> io::Result<ApplyResult> {
-    let old = edit.read()?;
-    let enabled = resolve(scancode::mapping(old.as_deref())?)?;
-    let next = scancode::changed(old.as_deref(), enabled)?;
-    if old == next {
-        return Ok(ApplyResult::AlreadySaved(enabled));
-    }
-    edit.replace(next.as_deref())?;
-    if edit.read()? != next {
-        return Err(io::Error::other("Scancode Map failed verification"));
-    }
-    edit.commit()?;
-    Ok(ApplyResult::RestartRequired(enabled))
-}
-
-// Only requests that the system-wide adapter would accept may prompt for UAC.
-fn update_action(op: Operation<'_>) -> Option<Action> {
-    match op {
-        Operation::Update(action, Target::Only | Target::All | Target::Id(ID)) => Some(action),
-        _ => None,
-    }
-}
+const HELPER: &str = "__windows-update";
 
 fn helper_action(args: &[String]) -> io::Result<Option<Action>> {
-    if args.first().is_none_or(|arg| arg != "__windows-update") {
+    if args.first().is_none_or(|arg| arg != HELPER) {
         return Ok(None);
     }
     match &args[1..] {
-        [arg] if arg == "on" => Ok(Some(Action::Set(true))),
-        [arg] if arg == "off" => Ok(Some(Action::Set(false))),
-        [arg] if arg == "switch" => Ok(Some(Action::Switch)),
+        [verb] if let Some(action) = Action::parse(verb) => Ok(Some(action)),
         _ => Err(io::Error::new(
             io::ErrorKind::InvalidInput,
             "invalid arguments for Windows update",

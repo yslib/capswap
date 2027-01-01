@@ -1,6 +1,7 @@
 //! Slint owns the event loop, tray registration and window. The presenter
 //! decides which rows can be changed and forwards user intent to the application.
-use super::{Authorization, Backend, Event, Panel, Presenter, link};
+use super::{Authorization, Backend, Event, Panel, Presenter};
+use crate::model::state_label;
 use slint::{ComponentHandle, ModelRc, VecModel};
 use std::{cell::RefCell, io, rc::Rc};
 
@@ -181,7 +182,7 @@ fn render(window: &KeyboardPanel, panel: &Panel) {
                 && let Some(value) = row.checked
             {
                 label.push_str(" · ");
-                label.push_str(link::state(value));
+                label.push_str(state_label(value));
             }
             devices.push(DeviceRow {
                 id: row.id.as_str().into(),

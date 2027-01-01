@@ -15,6 +15,24 @@ pub(crate) enum Mapping {
 }
 
 impl Mapping {
+    /// Both pairs are in physical Caps Lock, left Ctrl order. Backends supply
+    /// their native codes and expand missing entries to identity mappings.
+    pub fn from_pair<K: Eq>([caps, ctrl]: [K; 2], [caps_dst, ctrl_dst]: [K; 2]) -> Self {
+        if caps_dst == caps && ctrl_dst == ctrl {
+            Self::Normal
+        } else if caps_dst == ctrl && ctrl_dst == caps {
+            Self::Swapped
+        } else {
+            Self::Custom
+        }
+    }
+
+    /// Explicit sets must protect unrelated assignments just like toggles.
+    pub fn checked_swapped(&self) -> io::Result<bool> {
+        self.swapped()
+            .ok_or_else(|| io::Error::other("refusing to overwrite a custom key mapping"))
+    }
+
     pub fn swapped(&self) -> Option<bool> {
         match self {
             Self::Normal => Some(false),
@@ -25,8 +43,8 @@ impl Mapping {
 
     pub fn label(&self) -> &'static str {
         match self {
-            Self::Normal => "off",
-            Self::Swapped => "on",
+            Self::Normal => state_label(false),
+            Self::Swapped => state_label(true),
             Self::Custom => "custom",
             Self::Unknown(_) => "unknown",
             Self::Mixed => "mixed",
@@ -80,15 +98,35 @@ pub(crate) enum Action {
     Switch,
 }
 
+pub(crate) fn state_label(enabled: bool) -> &'static str {
+    if enabled { "on" } else { "off" }
+}
+
 impl Action {
+    pub fn parse(verb: &str) -> Option<Self> {
+        [Self::Set(true), Self::Set(false), Self::Switch]
+            .into_iter()
+            .find(|action| action.verb() == verb)
+    }
+
+    pub fn verb(self) -> &'static str {
+        match self {
+            Self::Set(enabled) => state_label(enabled),
+            Self::Switch => "switch",
+        }
+    }
+
     /// Resolve the requested value inside the backend's write transaction.
     /// Explicit sets don't consume the iterator. Preflight still belongs to the backend.
-    pub fn resolve(self, live: impl IntoIterator<Item = io::Result<Mapping>>) -> io::Result<bool> {
+    pub fn resolve(
+        self,
+        mappings: impl IntoIterator<Item = io::Result<Mapping>>,
+    ) -> io::Result<bool> {
         if let Self::Set(value) = self {
             return Ok(value);
         }
         let mut target = None;
-        for mapping in live {
+        for mapping in mappings {
             let next = !mapping?.swapped().ok_or_else(|| {
                 io::Error::other("cannot toggle an inconsistent or custom keymap")
             })?;
@@ -151,11 +189,8 @@ impl<'a> Operation<'a> {
         match (command, selector) {
             ("list", None) | ("status", None) => Some(Self::List(None)),
             ("status", Some(id)) if valid(id) => Some(Self::List(Some(id))),
-            ("on" | "off" | "switch", _) => {
-                let action = match command {
-                    "switch" => Action::Switch,
-                    _ => Action::Set(command == "on"),
-                };
+            _ => {
+                let action = Action::parse(command)?;
                 let target = match selector {
                     None => Target::Only,
                     Some("--all") => Target::All,
@@ -164,7 +199,6 @@ impl<'a> Operation<'a> {
                 };
                 Some(Self::Update(action, target))
             }
-            _ => None,
         }
     }
 }
@@ -259,6 +293,32 @@ pub(crate) fn select_unique<T>(mut candidates: impl Iterator<Item = T>) -> io::R
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_identity_and_a_complete_swap_can_be_replaced() {
+        let keys = [11, 22];
+        for (actual, expected) in [(keys, false), ([22, 11], true)] {
+            assert_eq!(
+                Mapping::from_pair(keys, actual).checked_swapped().unwrap(),
+                expected
+            );
+        }
+        for actual in [[11, 11], [22, 22], [0, 22], [11, 33]] {
+            let mapping = Mapping::from_pair(keys, actual);
+            assert_eq!(mapping, Mapping::Custom);
+            assert!(mapping.checked_swapped().is_err());
+        }
+    }
+
+    #[test]
+    fn update_verbs_round_trip_without_accepting_selectors() {
+        for action in [Action::Set(false), Action::Set(true), Action::Switch] {
+            assert_eq!(Action::parse(action.verb()), Some(action));
+        }
+        for arg in ["", "list", "status", "switch --all", "on system"] {
+            assert_eq!(Action::parse(arg), None);
+        }
+    }
 
     #[test]
     fn explicit_values_do_not_depend_on_a_live_read() {

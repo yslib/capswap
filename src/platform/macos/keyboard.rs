@@ -1,18 +1,11 @@
 //! Selection, attachment IDs and live-state checks independent of IOKit handles.
-use super::super::{fingerprint, usable_serial};
 use super::keymap::KeyMap;
 use crate::model::Mapping;
+use crate::platform::identity::{fingerprint, usable_serial};
 use std::io;
 
 pub(super) const MODIFIERS: &str = "HIDKeyboardModifierMappingPairs";
 pub(super) const USER_MAP: &str = "UserKeyMapping";
-
-pub(super) fn label(name: &str) -> String {
-    name.split(|c: char| c.is_whitespace() || c.is_control())
-        .filter(|part| !part.is_empty())
-        .collect::<Vec<_>>()
-        .join(" ")
-}
 
 // A consumer-control interface can also conform to the keyboard usage
 // (e.g. HHKB-Hybrid). Only touch the primary keyboard service.
@@ -158,6 +151,5 @@ mod tests {
         assert_eq!(serial(" "), "session:a");
         assert_eq!(serial("00:00:00"), "session:a");
         assert_eq!(serial("Unknown"), "session:a");
-        assert_eq!(label("ABC\t Keyboard\n\u{1b}"), "ABC Keyboard");
     }
 }

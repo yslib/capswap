@@ -61,18 +61,11 @@ impl KeyMap {
 
     pub fn mapping(&self) -> Mapping {
         let dest = |key| self.0.iter().find(|p| p.src == key).map_or(key, |p| p.dst);
-        match (dest(CAPS), dest(LEFT_CTRL)) {
-            (CAPS, LEFT_CTRL) => Mapping::Normal,
-            (LEFT_CTRL, CAPS) => Mapping::Swapped,
-            _ => Mapping::Custom,
-        }
+        Mapping::from_pair([CAPS, LEFT_CTRL], [dest(CAPS), dest(LEFT_CTRL)])
     }
 
     pub fn changed(&self, enabled: bool) -> io::Result<Self> {
-        let current = self
-            .mapping()
-            .swapped()
-            .ok_or_else(|| io::Error::other("refusing to overwrite a custom key mapping"))?;
+        let current = self.mapping().checked_swapped()?;
         let mut next = self.clone();
         if current != enabled {
             next.0.retain(|p| !matches!(p.src, CAPS | LEFT_CTRL));

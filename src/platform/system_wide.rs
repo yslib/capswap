@@ -5,7 +5,14 @@ use crate::model::{
 };
 use std::io;
 
-pub(super) const ID: &str = "system";
+const ID: &str = "system";
+
+/// Apply the same selector check before requesting elevation and before writing.
+pub(super) fn validate_target(target: Target<'_>) -> io::Result<()> {
+    target
+        .select(&[ID], |&id, selector| id == selector)
+        .map(|_| ())
+}
 
 #[derive(Clone)]
 pub(crate) struct State {
@@ -48,7 +55,7 @@ impl<S: SystemSetting> Backend for SystemWide<S> {
 
     fn update(&self, target: Target<'_>, action: Action) -> io::Result<ApplyResult> {
         // Reject foreign IDs before opening a write transaction.
-        target.select(&[ID], |id, selector| self.matches(id, selector))?;
+        validate_target(target)?;
         self.0.update(|current| {
             if current == Mapping::Custom {
                 return Err(io::Error::other(

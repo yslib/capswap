@@ -1,10 +1,10 @@
 //! Only the short-lived writer needs the right to set the machine value.
-use super::{describe, elevate, helper_action, helper_code, registry, update, update_action};
+use super::{describe, elevate, helper_action, helper_code, registry, scancode};
 use crate::app::Application;
 use crate::model::{
     Action, ApplyResult, Authorization, Backend, Dispatch, Mapping, Mode, Operation, Target,
 };
-use crate::platform::system_wide::{State, SystemSetting, SystemWide};
+use crate::platform::system_wide::{State, SystemSetting, SystemWide, validate_target};
 use crate::platform::{Entry, Platform};
 use std::io;
 use std::thread::{self, JoinHandle};
@@ -55,7 +55,7 @@ impl SystemSetting for Windows {
     }
 
     fn update(&self, resolve: impl FnOnce(Mapping) -> io::Result<bool>) -> io::Result<ApplyResult> {
-        update(registry::begin()?, resolve)
+        scancode::update(registry::begin()?, resolve)
     }
 }
 
@@ -85,9 +85,10 @@ fn elevated(action: Action) -> io::Result<ApplyResult> {
 
 impl Authorization for Prompt {
     fn delegate(&mut self, op: Operation<'_>, mode: Mode) -> io::Result<Dispatch> {
-        let Some(action) = update_action(op) else {
+        let Operation::Update(action, target) = op else {
             return Ok(Dispatch::Local);
         };
+        validate_target(target)?;
         if self.pending.is_some() {
             return Err(io::Error::other("another change is pending"));
         }
